@@ -1,0 +1,373 @@
+/**
+ * Pure presentation and formatting helpers for `bak-vscode`.
+ * Zero VS Code API imports so every formatter is unit-tested directly under Node.
+ */
+
+import {
+  REDACTED_MARKERS,
+  type BakCliError,
+  type DiffData,
+  type DoctorData,
+  type RestoreData,
+  type SnapData,
+  type SnapshotSummary,
+  type StatusData,
+} from "./types";
+
+export interface StatusBarPresentation {
+  text: string;
+  tooltip: string;
+  tone: "default" | "warning" | "error";
+}
+
+export interface ModalSpec {
+  message: string;
+  detail: string;
+  confirmLabel: string;
+}
+
+export interface SnapshotPickView {
+  label: string;
+  description: string;
+  detail: string;
+  snapshotId: string;
+}
+
+export interface DoctorPickView {
+  label: string;
+  description: string;
+  detail: string;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function shortSnapshotId(id: string): string {
+  return id.length > 22 ? id.slice(-8) : id;
+}
+
+export function formatStatusBar(
+  status: StatusData | null,
+  error?: BakCliError | undefined,
+): StatusBarPresentation {
+  if (!status) {
+    if (error?.code === "BINARY_NOT_FOUND") {
+      return {
+        text: "$(warning) bak missing",
+        tooltip: [
+          "bak CLI was not found.",
+          "Install bak or set user-level bak.binaryPath.",
+          "Click to retry status check.",
+        ].join("\n"),
+        tone: "warning",
+      };
+    }
+    return {
+      text: "$(error) bak error",
+      tooltip: error
+        ? `bak status failed: ${error.code} — ${error.message}`
+        : "bak status unavailable. Click to retry.",
+      tone: "error",
+    };
+  }
+
+  const credsOn = status.security.include_credentials;
+  const stale = status.scheduler.stale;
+  const drift = status.drifted_count;
+
+  const lines: string[] = [
+    `bak state: ${status.state}`,
+    `Tracked agents: ${status.tracked_agents.length > 0 ? status.tracked_agents.join(", ") : "none"}`,
+    `Drifted files: ${drift}`,
+    status.last_snapshot
+      ? `Last snapshot: ${status.last_snapshot.id} (${status.last_snapshot.reason}, ${status.last_snapshot.created_at})`
+      : "Last snapshot: none",
+    `Scheduler: ${status.scheduler.installed ? status.scheduler.backend : "not installed"}${stale ? " (STALE)" : ""}`,
+    `Store mode: ${status.security.store_mode}`,
+  ];
+
+  if (credsOn) {
+    lines.push(
+      `WARNING: Credentials INCLUDED since ${status.security.include_credentials_enabled_at ?? "unknown"}`,
+    );
+    const suffix =
+      drift > 0 ? ` (${drift} drifted)` : stale ? " (stale)" : "";
+    return {
+      text: `$(warning) bak CREDS ON${suffix}`,
+      tooltip: lines.join("\n"),
+      tone: "warning",
+    };
+  }
+
+  lines.push("Credentials: excluded (default)");
+
+  if (status.state === "degraded" || stale) {
+    const label = stale ? "stale" : "degraded";
+    return {
+      text: `$(warning) bak ${label}`,
+      tooltip: lines.join("\n"),
+      tone: "warning",
+    };
+  }
+
+  if (status.state === "uninitialized") {
+    return {
+      text: "$(shield) bak init",
+      tooltip: lines.join("\n"),
+      tone: "default",
+    };
+  }
+
+  if (drift > 0) {
+    return {
+      text: `$(history) bak ${drift} drifted`,
+      tooltip: lines.join("\n"),
+      tone: "default",
+    };
+  }
+
+  return {
+    text: "$(shield) bak clean",
+    tooltip: lines.join("\n"),
+    tone: "default",
+  };
+}
+
+export function formatStatusSummary(status: StatusData): {
+  notification: string;
+  report: string;
+} {
+  const credsText = status.security.include_credentials
+    ? `INCLUDED (since ${status.security.include_credentials_enabled_at ?? "unknown"})`
+    : "excluded (default)";
+
+  const notification = status.security.include_credentials
+    ? `bak: ${status.state} (${status.drifted_count} drifted) — WARNING: credentials INCLUDED`
+    : `bak: ${status.state} (${status.drifted_count} drifted, scheduler ${status.scheduler.stale ? "stale" : status.scheduler.installed ? "ok" : "off"})`;
+
+  const reportLines = [
+    `State: ${status.state}`,
+    `Tracked agents: ${status.tracked_agents.length > 0 ? status.tracked_agents.join(", ") : "none"}`,
+    `Drifted count: ${status.drifted_count}`,
+    status.last_snapshot
+      ? `Last snapshot: ${status.last_snapshot.id} | ${status.last_snapshot.created_at} | ${status.last_snapshot.reason} | ${status.last_snapshot.file_count} files | ${formatBytes(status.last_snapshot.dedup_bytes)} | contains_credentials=${status.last_snapshot.contains_credentials}`
+      : "Last snapshot: none",
+    `Scheduler: installed=${status.scheduler.installed} backend=${status.scheduler.backend} interval=${status.scheduler.interval_seconds ?? "n/a"}s last_run=${status.scheduler.last_run_at ?? "never"} stale=${status.scheduler.stale}`,
+    `Security: include_credentials=${credsText} store_mode=${status.security.store_mode}`,
+  ];
+
+  return { notification, report: reportLines.join("\n") };
+}
+
+export function formatSnapSummary(snap: SnapData): string {
+  if (!snap.created) {
+    return `bak: no changes detected (${snap.skipped_count} skipped)`;
+  }
+  return `bak: created snapshot ${snap.snapshot_id ?? "unknown"} (${formatBytes(snap.dedup_bytes)}, ${snap.skipped_count} skipped)`;
+}
+
+export function formatDiffDocument(
+  diff: DiffData,
+  warnings: readonly string[],
+): string {
+  const lines: string[] = [
+    `# bak masked diff (${diff.from ?? "empty"} -> ${diff.to})`,
+    `# stat_only=${diff.stat_only} max_lines=${diff.max_lines} truncated=${diff.truncated}`,
+    "# Credential-flagged files are always masked as [REDACTED].",
+  ];
+
+  for (const warning of warnings) {
+    lines.push(`# WARNING: ${warning}`);
+  }
+  lines.push("");
+
+  if (diff.files.length === 0) {
+    lines.push("No changes.");
+    return `${lines.join("\n")}\n`;
+  }
+
+  for (const file of diff.files) {
+    const agent = file.agent ? ` [${file.agent}]` : "";
+    const meta = `+${file.lines_added} -${file.lines_removed}`;
+    const size = file.size_bytes !== null ? `, ${formatBytes(file.size_bytes)}` : "";
+    lines.push(`=== ${file.status.toUpperCase()}: ${file.path}${agent} (${meta}${size}) ===`);
+
+    if (file.status === "skipped_credential" || file.redacted) {
+      const marker =
+        file.hunk !== null &&
+        (REDACTED_MARKERS as readonly string[]).includes(file.hunk)
+          ? file.hunk
+          : "[REDACTED: credential file]";
+      lines.push(marker);
+    } else if (file.binary) {
+      lines.push(
+        `[binary file: ${file.size_bytes ?? "unknown"} bytes, sha256:${file.sha256_prefix ?? "unknown"}]`,
+      );
+    } else if (file.hunk !== null) {
+      lines.push(file.hunk);
+    } else if (file.status === "unchanged") {
+      lines.push("(unchanged)");
+    } else {
+      lines.push("(no hunk available)");
+    }
+    lines.push("");
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+export function formatSnapshotPickItem(snap: SnapshotSummary): SnapshotPickView {
+  const label = snap.label
+    ? `${snap.label} (${shortSnapshotId(snap.id)})`
+    : snap.id;
+  const flags: string[] = [];
+  if (snap.contains_credentials) {
+    flags.push("CREDS");
+  }
+  if (snap.contains_rotating_auth) {
+    flags.push("ROTATING AUTH");
+  }
+  const description = [
+    snap.reason,
+    snap.created_at,
+    ...flags,
+  ].join(" · ");
+  const detail = `${snap.file_count} files · ${formatBytes(snap.dedup_bytes)} · agents: ${snap.agents.join(", ") || "none"}`;
+  return {
+    label,
+    description,
+    detail,
+    snapshotId: snap.id,
+  };
+}
+
+export function formatRestoreConfirmModal(
+  data: RestoreData,
+  kind: "restore" | "undo",
+): ModalSpec {
+  const changingFiles = data.files.filter(
+    (f) => f.action === "restore" || f.action === "create" || f.action === "delete",
+  ).length;
+  const actionVerb = kind === "undo" ? "Undo" : "Restore";
+  const message = `${actionVerb} ${changingFiles} file(s) from ${data.target_snapshot_id}? (${data.skipped_credential_count} credential file(s) skipped)`;
+
+  const detailLines: string[] = [
+    `Files affected: ${changingFiles} (restore/create/delete)`,
+    `Credential files skipped: ${data.skipped_credential_count}`,
+    `Token expires at: ${data.expires_at ?? "unknown"}`,
+    "A mandatory pre-restore safety snapshot will be created before applying changes.",
+  ];
+  for (const warning of data.warnings) {
+    detailLines.push(`Warning: ${warning}`);
+  }
+
+  return {
+    message,
+    detail: detailLines.join("\n"),
+    confirmLabel: `${actionVerb} Now`,
+  };
+}
+
+export function formatRestoreAppliedMessage(
+  data: RestoreData,
+  kind: "restore" | "undo",
+): string {
+  const noun = kind === "undo" ? "undo" : "restore";
+  return `bak: ${noun} applied (${data.restored_count} restored, ${data.skipped_credential_count} credential file(s) skipped). Safety snapshot: ${data.safety_snapshot_id ?? "unknown"}`;
+}
+
+export function formatDoctorReport(
+  doctor: DoctorData,
+  warnings: readonly string[],
+): string {
+  const lines: string[] = [
+    `Doctor healthy: ${doctor.healthy}`,
+    `Legacy v1 config detected (read-only, untouched): ${doctor.v1_detected_read_only}`,
+    `Credentials: ${doctor.include_credentials ? `INCLUDED (since ${doctor.include_credentials_enabled_at ?? "unknown"})` : "excluded (default)"}`,
+    `Omarchy exclusions: detected=${doctor.omarchy_exclusions.detected} skipped_symlinks=${doctor.omarchy_exclusions.skipped_symlink_count} account_store_excluded=${doctor.omarchy_exclusions.account_store_excluded}`,
+    `Broken symlinks: ${doctor.broken_symlinks.length}`,
+    "",
+    "Checks:",
+  ];
+
+  for (const check of doctor.checks) {
+    const hint = check.hint ? ` (hint: ${check.hint})` : "";
+    lines.push(`  [${check.status.toUpperCase()}] ${check.id}: ${check.message}${hint}`);
+  }
+
+  if (doctor.broken_symlinks.length > 0) {
+    lines.push("", "Broken symlinks:");
+    for (const link of doctor.broken_symlinks) {
+      lines.push(`  - ${link.path} [${link.agent ?? "unknown"}]: ${link.reason}`);
+    }
+  }
+
+  if (warnings.length > 0) {
+    lines.push("", "Warnings:");
+    for (const warning of warnings) {
+      lines.push(`  - ${warning}`);
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+export function formatDoctorQuickPickItems(
+  doctor: DoctorData,
+): DoctorPickView[] {
+  const items: DoctorPickView[] = doctor.checks.map((check) => ({
+    label: `${check.status === "pass" ? "$(check)" : check.status === "warn" ? "$(warning)" : check.status === "fail" ? "$(error)" : "$(circle-slash)"} ${check.id}`,
+    description: check.status.toUpperCase(),
+    detail: check.hint ? `${check.message} — ${check.hint}` : check.message,
+  }));
+
+  if (doctor.include_credentials) {
+    items.unshift({
+      label: "$(warning) include_credentials",
+      description: "ENABLED",
+      detail: `Credential capture enabled since ${doctor.include_credentials_enabled_at ?? "unknown"}.`,
+    });
+  }
+
+  return items;
+}
+
+export function formatToggleCredentialsModal(
+  currentlyEnabled: boolean,
+): ModalSpec {
+  if (!currentlyEnabled) {
+    return {
+      message: "Enable credential capture (include_credentials = true)?",
+      detail: [
+        "Local scope: Credential-flagged files (such as .credentials.json and auth.json) will be stored exact byte-for-byte in your restricted local CAS store.",
+        "Rolling back rotated OAuth/refresh tokens can sign you out or break active sessions.",
+        "Export scope: Enabling this switch alone NEVER exports secrets. Exports still require --include-credentials, --confirm-credentials, and mandatory age encryption (--plain-dir is blocked).",
+        "bak MCP and bak-vscode masked diffs always redact credential files.",
+        "This change is saved directly in bak/v2/config.toml, never in VS Code settings.",
+      ].join("\n\n"),
+      confirmLabel: "Enable Credential Capture",
+    };
+  }
+
+  return {
+    message: "Disable credential capture (include_credentials = false)?",
+    detail: [
+      "Future automatic and manual snapshots will exclude credential-flagged files again (default safe mode).",
+      "Existing snapshots that already contain credentials remain in your local CAS store until pruned.",
+      "This change is saved directly in bak/v2/config.toml, never in VS Code settings.",
+    ].join("\n\n"),
+    confirmLabel: "Disable Credential Capture",
+  };
+}
+
+export function formatCliError(error: BakCliError): string {
+  const hint = error.hint ? ` Hint: ${error.hint}` : "";
+  return `bak [${error.code}]: ${error.message}.${hint}`;
+}

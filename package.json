@@ -1,0 +1,118 @@
+{
+  "name": "bak-vscode",
+  "displayName": "bak — AI Agent Config Flight Recorder",
+  "description": "Local-first snapshot, masked diff, and two-phase atomic undo for AI coding agent configs via the bak CLI.",
+  "version": "0.1.0",
+  "publisher": "danielxxomg",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/danielxxomg/bak-vscode.git"
+  },
+  "homepage": "https://github.com/danielxxomg/bak-vscode#readme",
+  "bugs": {
+    "url": "https://github.com/danielxxomg/bak-vscode/issues"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "bak",
+    "ai",
+    "backup",
+    "undo",
+    "snapshot",
+    "config",
+    "claude",
+    "codex",
+    "opencode",
+    "cursor",
+    "windsurf",
+    "gemini"
+  ],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./dist/src/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:bak.status",
+    "onCommand:bak.snap",
+    "onCommand:bak.diff",
+    "onCommand:bak.restore",
+    "onCommand:bak.undo",
+    "onCommand:bak.doctor",
+    "onCommand:bak.toggleCredentials"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "bak-vscode ignores workspace settings and operates solely through the user-configured bak binary."
+    },
+    "virtualWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "bak.status",
+        "title": "bak: Show Status",
+        "category": "bak"
+      },
+      {
+        "command": "bak.snap",
+        "title": "bak: Take Snapshot (If Changed)",
+        "category": "bak"
+      },
+      {
+        "command": "bak.diff",
+        "title": "bak: Show Masked Diff",
+        "category": "bak"
+      },
+      {
+        "command": "bak.restore",
+        "title": "bak: Restore Snapshot...",
+        "category": "bak"
+      },
+      {
+        "command": "bak.undo",
+        "title": "bak: Undo Last Restore",
+        "category": "bak"
+      },
+      {
+        "command": "bak.doctor",
+        "title": "bak: Run Doctor",
+        "category": "bak"
+      },
+      {
+        "command": "bak.toggleCredentials",
+        "title": "bak: Toggle Credential Capture...",
+        "category": "bak"
+      }
+    ],
+    "configuration": {
+      "title": "bak",
+      "properties": {
+        "bak.binaryPath": {
+          "type": "string",
+          "default": "bak",
+          "scope": "machine",
+          "markdownDescription": "Absolute path or command name for the `bak` CLI binary. Machine-scoped only: workspace `.vscode/settings.json` overrides are ignored."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p tsconfig.json",
+    "watch": "tsc -watch -p tsconfig.json",
+    "test": "npm run compile && node --test dist/test/*.test.js",
+    "check": "npm run compile && npm test",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.0"
+  }
+}
