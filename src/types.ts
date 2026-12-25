@@ -264,7 +264,7 @@ export const SNAPSHOT_ID_RE = /^snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$/;
 export const CONFIRM_TOKEN_RE = /^ctok_[0-9a-f]{16}$/;
 export const UTC_TIMESTAMP_RE =
   /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$/;
-export const STORE_MODE_RE = /^(0[0-7]{3}|user-sid-dacl|unknown)$/;
+export const STORE_MODE_RE = /^(0[0-7]{3}|user-sid-dacl|dacl-present-unverified|unknown)$/;
 export const SHA256_PREFIX_RE = /^[0-9a-f]{8,64}$/;
 export const DOCTOR_CHECK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const SNAPSHOT_REF_RE = /^(live|snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8})$/;
@@ -276,14 +276,22 @@ export class SchemaValidationError extends Error {
   }
 }
 
+export type BakClientErrorCode =
+  | BakErrorCode
+  | "BINARY_NOT_FOUND"
+  | "INVALID_OUTPUT"
+  | "EXEC_FAILED"
+  | "TIMEOUT"
+  | "OUTPUT_TOO_LARGE";
+
 export class BakCliError extends Error {
-  readonly code: BakErrorCode | "BINARY_NOT_FOUND" | "INVALID_OUTPUT" | "EXEC_FAILED";
+  readonly code: BakClientErrorCode;
   readonly retryable: boolean;
   readonly hint: string | null;
   readonly exitCode: number | null;
 
   constructor(options: {
-    code: BakErrorCode | "BINARY_NOT_FOUND" | "INVALID_OUTPUT" | "EXEC_FAILED";
+    code: BakClientErrorCode;
     message: string;
     retryable: boolean;
     hint: string | null;

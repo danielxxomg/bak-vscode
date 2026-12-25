@@ -5,6 +5,7 @@
  */
 
 import { execFile as nodeExecFile } from "node:child_process";
+import path from "node:path";
 import {
   BakCliError,
   CONFIRM_TOKEN_RE,
@@ -41,8 +42,14 @@ export interface ExecFileOptions {
   encoding: "utf8";
 }
 
+export interface ExecFileError extends Error {
+  code?: string | number | null | undefined;
+  killed?: boolean | undefined;
+  signal?: NodeJS.Signals | string | null | undefined;
+}
+
 export type ExecFileCallback = (
-  error: (Error & { code?: string | number }) | null,
+  error: ExecFileError | null,
   stdout: string,
   stderr: string,
 ) => void;
@@ -80,6 +87,10 @@ export function resolveBinaryPath(
   }
   const trimmed = candidate.trim();
   if (trimmed.length === 0 || trimmed.includes("\0")) {
+    return DEFAULT_BINARY_PATH;
+  }
+  const hasPathSeparator = trimmed.includes("/") || trimmed.includes("\\");
+  if (hasPathSeparator && !path.isAbsolute(trimmed)) {
     return DEFAULT_BINARY_PATH;
   }
   return trimmed;
@@ -132,16 +143,14 @@ function defaultExecFile(
 ): void {
   nodeExecFile(file, [...args], options, (error, stdout, stderr) => {
     callback(
-      error as (Error & { code?: string | number }) | null,
+      error as ExecFileError | null,
       typeof stdout === "string" ? stdout : String(stdout),
       typeof stderr === "string" ? stderr : String(stderr),
     );
   });
 }
 
-function numericExitCode(
-  error: (Error & { code?: string | number }) | null,
-): number | null {
+function numericExitCode(error: ExecFileError | null): number | null {
   if (!error) {
     return 0;
   }
@@ -202,7 +211,7 @@ export class BakClient {
     };
 
     const result = await new Promise<{
-      error: (Error & { code?: string | number }) | null;
+      error: ExecFileError | null;
       stdout: string;
     }>((resolve) => {
       this.execFileFn(this.binaryPath, args, execOptions, (error, stdout) => {
@@ -218,6 +227,32 @@ export class BakClient {
         message: "bak binary was not found on PATH or at the configured bak.binaryPath",
         retryable: false,
         hint: "install bak or set the user-level bak.binaryPath setting",
+        exitCode: null,
+      });
+    }
+
+    // Check maxBuffer and timeout before parsing stdout so truncated JSON
+    // is never misreported as INVALID_OUTPUT, and maxBuffer kills are not
+    // misclassified as TIMEOUT.
+    if (result.error && result.error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      throw new BakCliError({
+        code: "OUTPUT_TOO_LARGE",
+        message: `bak output exceeded the ${this.maxBufferBytes}-byte safety buffer`,
+        retryable: false,
+        hint: "run bak directly in a terminal or narrow the diff/list request",
+        exitCode: null,
+      });
+    }
+
+    if (
+      result.error &&
+      (result.error.code === "ETIMEDOUT" || result.error.killed === true)
+    ) {
+      throw new BakCliError({
+        code: "TIMEOUT",
+        message: `bak command timed out after ${this.timeoutMs} ms`,
+        retryable: true,
+        hint: "retry once lock or filesystem activity clears, or run bak doctor",
         exitCode: null,
       });
     }
@@ -314,7 +349,8 @@ export class BakClient {
   }
 
   list(limit = 25): Promise<BakSuccessEnvelope<"list", ListData>> {
-    const clamped = Math.max(1, Math.min(200, Math.trunc(limit)));
+    const normalized = Number.isFinite(limit) ? Math.trunc(limit) : 25;
+    const clamped = Math.max(1, Math.min(200, normalized));
     return this.runParsed(
       ["list", "--limit", String(clamped), "--json"],
       parseListEnvelope,

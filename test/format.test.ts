@@ -155,7 +155,50 @@ describe("format helpers", () => {
     const modal = formatRestoreConfirmModal(preview, "restore");
     assert.match(modal.message, /2 file\(s\)/);
     assert.match(modal.message, /1 credential file\(s\) skipped/);
+    assert.match(modal.detail, /- restore: \.claude\/settings\.json/);
+    assert.match(modal.detail, /- delete: \.codex\/agents\/reviewer\.toml/);
+    assert.equal(modal.detail.includes(".codex/auth.json"), false);
+    assert.equal(/rotating oauth/i.test(modal.detail), false);
     assert.match(modal.detail, /safety snapshot/i);
+
+    const manyFilesModal = formatRestoreConfirmModal(
+      {
+        ...preview,
+        files: Array.from({ length: 12 }, (_, idx) => ({
+          path: `.claude/file-${idx}.json`,
+          action: "restore" as const,
+          is_credential: false,
+        })),
+      },
+      "undo",
+    );
+    assert.match(manyFilesModal.detail, /- restore: \.claude\/file-0\.json/);
+    assert.match(manyFilesModal.detail, /- restore: \.claude\/file-9\.json/);
+    assert.equal(manyFilesModal.detail.includes(".claude/file-10.json"), false);
+    assert.match(manyFilesModal.detail, /\+2 more/);
+
+    const credOverwriteModal = formatRestoreConfirmModal(
+      {
+        ...preview,
+        skipped_credential_count: 0,
+        files: [
+          {
+            path: ".codex/auth.json",
+            action: "restore",
+            is_credential: true,
+          },
+          {
+            path: ".claude/.credentials.json",
+            action: "unchanged",
+            is_credential: true,
+          },
+        ],
+      },
+      "restore",
+    );
+    assert.match(credOverwriteModal.detail, /- restore: \.codex\/auth\.json \[CREDENTIAL\]/);
+    assert.match(credOverwriteModal.detail, /WARNING: 1 credential-flagged file\(s\)/);
+    assert.match(credOverwriteModal.detail, /Rotating OAuth\/auth credentials/i);
 
     const applied = parseRestoreEnvelope(loadJson("restore.json"), "restore").data;
     assert.match(

@@ -100,10 +100,24 @@ describe("BakClient shell-free execution & argument safety", () => {
     assert.equal(cfgStub.calls[0]?.options.shell, false);
   });
 
-  it("clamps list limit within 1..200", async () => {
+  it("clamps list limit within 1..200 and falls back for non-finite values", async () => {
     const stub = makeStubExec({ stdout: loadFixtureText("list.json") });
-    await new BakClient({ binaryPath: "bak", execFileFn: stub.execFileFn }).list(999);
-    assert.deepEqual(stub.calls[0]?.args, ["list", "--limit", "200", "--json"]);
+    const client = new BakClient({ binaryPath: "bak", execFileFn: stub.execFileFn });
+    await client.list(999);
+    await client.list(0);
+    await client.list(Number.NaN);
+    await client.list(Number.POSITIVE_INFINITY);
+    await client.list(Number.NEGATIVE_INFINITY);
+    assert.deepEqual(
+      stub.calls.map((c) => c.args),
+      [
+        ["list", "--limit", "200", "--json"],
+        ["list", "--limit", "1", "--json"],
+        ["list", "--limit", "25", "--json"],
+        ["list", "--limit", "25", "--json"],
+        ["list", "--limit", "25", "--json"],
+      ],
+    );
   });
 
   it("validates two-phase restore and undo args and rejects flag injection", async () => {
@@ -252,6 +266,64 @@ describe("BakClient shell-free execution & argument safety", () => {
         return true;
       },
     );
+
+    const etimedout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+    const timeoutStub = makeStubExec({ error: etimedout, stdout: "{\"partial\":" });
+    await assert.rejects(
+      () =>
+        new BakClient({
+          binaryPath: "bak",
+          timeoutMs: 1234,
+          execFileFn: timeoutStub.execFileFn,
+        }).status(),
+      (err: unknown) => {
+        assert.ok(err instanceof BakCliError);
+        assert.equal(err.code, "TIMEOUT");
+        assert.equal(err.retryable, true);
+        assert.match(err.message, /1234 ms/);
+        return true;
+      },
+    );
+
+    const killed = Object.assign(new Error("killed"), { killed: true, signal: "SIGTERM" });
+    const killedStub = makeStubExec({ error: killed, stdout: "{\"partial\":" });
+    await assert.rejects(
+      () =>
+        new BakClient({
+          binaryPath: "bak",
+          execFileFn: killedStub.execFileFn,
+        }).status(),
+      (err: unknown) => {
+        assert.ok(err instanceof BakCliError);
+        assert.equal(err.code, "TIMEOUT");
+        assert.equal(err.retryable, true);
+        return true;
+      },
+    );
+
+    const maxBufferErr = Object.assign(new Error("maxBuffer length exceeded"), {
+      code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+      killed: true,
+    });
+    const maxBufferStub = makeStubExec({
+      error: maxBufferErr,
+      stdout: "{\"schema_version\":1,\"truncated\":",
+    });
+    await assert.rejects(
+      () =>
+        new BakClient({
+          binaryPath: "bak",
+          maxBufferBytes: 4096,
+          execFileFn: maxBufferStub.execFileFn,
+        }).diff(),
+      (err: unknown) => {
+        assert.ok(err instanceof BakCliError);
+        assert.equal(err.code, "OUTPUT_TOO_LARGE");
+        assert.equal(err.retryable, false);
+        assert.match(err.message, /4096-byte/);
+        return true;
+      },
+    );
   });
 });
 
@@ -287,6 +359,26 @@ describe("Workspace settings & manifest security invariants", () => {
       },
     });
     assert.equal(nulRejected, DEFAULT_BINARY_PATH);
+
+    for (const relativePath of ["./bak", "../evil/bak", "dir\\bak", "sub/bak"]) {
+      const rejected = resolveBinaryPath({
+        inspect<T>() {
+          return {
+            globalValue: relativePath as T,
+          };
+        },
+      });
+      assert.equal(rejected, DEFAULT_BINARY_PATH, `expected reject for ${relativePath}`);
+    }
+
+    const bareCommand = resolveBinaryPath({
+      inspect<T>() {
+        return {
+          globalValue: "bak" as T,
+        };
+      },
+    });
+    assert.equal(bareCommand, "bak");
   });
 
   it("package.json declares zero credential or passphrase settings and machine-scopes binaryPath", () => {

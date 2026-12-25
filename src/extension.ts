@@ -11,6 +11,7 @@
 
 import * as vscode from "vscode";
 import { BakClient, resolveBinaryPath } from "./cli";
+import { LatestRequestGuard } from "./request-guard";
 import {
   formatCliError,
   formatDiffDocument,
@@ -111,9 +112,15 @@ export function activate(context: vscode.ExtensionContext): void {
     output.appendLine(`[error] ${action}: ${formatCliError(err)}`);
   };
 
+  const statusRefreshGuard = new LatestRequestGuard();
+
   const refreshStatus = async (interactive: boolean): Promise<void> => {
+    const requestId = statusRefreshGuard.next();
     try {
       const response = await createClient().status();
+      if (!statusRefreshGuard.isLatest(requestId)) {
+        return;
+      }
       applyStatusBar(statusBar, formatStatusBar(response.data));
       if (interactive) {
         const summary = formatStatusSummary(response.data);
@@ -130,6 +137,9 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
     } catch (unknownErr) {
+      if (!statusRefreshGuard.isLatest(requestId)) {
+        return;
+      }
       const err = toBakError(unknownErr);
       applyStatusBar(statusBar, formatStatusBar(null, err));
       logError("status", err);

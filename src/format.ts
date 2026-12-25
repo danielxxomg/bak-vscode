@@ -248,22 +248,40 @@ export function formatSnapshotPickItem(snap: SnapshotSummary): SnapshotPickView 
   };
 }
 
+const MAX_MODAL_FILES = 10;
+
 export function formatRestoreConfirmModal(
   data: RestoreData,
   kind: "restore" | "undo",
 ): ModalSpec {
   const changingFiles = data.files.filter(
     (f) => f.action === "restore" || f.action === "create" || f.action === "delete",
-  ).length;
+  );
+  const credentialOverwrites = changingFiles.filter((f) => f.is_credential);
   const actionVerb = kind === "undo" ? "Undo" : "Restore";
-  const message = `${actionVerb} ${changingFiles} file(s) from ${data.target_snapshot_id}? (${data.skipped_credential_count} credential file(s) skipped)`;
+  const message = `${actionVerb} ${changingFiles.length} file(s) from ${data.target_snapshot_id}? (${data.skipped_credential_count} credential file(s) skipped)`;
 
   const detailLines: string[] = [
-    `Files affected: ${changingFiles} (restore/create/delete)`,
+    `Files affected: ${changingFiles.length} (restore/create/delete)`,
+  ];
+  for (const file of changingFiles.slice(0, MAX_MODAL_FILES)) {
+    const credTag = file.is_credential ? " [CREDENTIAL]" : "";
+    detailLines.push(`  - ${file.action}: ${file.path}${credTag}`);
+  }
+  const remaining = changingFiles.length - MAX_MODAL_FILES;
+  if (remaining > 0) {
+    detailLines.push(`  - +${remaining} more`);
+  }
+  detailLines.push(
     `Credential files skipped: ${data.skipped_credential_count}`,
     `Token expires at: ${data.expires_at ?? "unknown"}`,
     "A mandatory pre-restore safety snapshot will be created before applying changes.",
-  ];
+  );
+  if (credentialOverwrites.length > 0) {
+    detailLines.push(
+      `WARNING: ${credentialOverwrites.length} credential-flagged file(s) will be overwritten or removed. Rotating OAuth/auth credentials may sign you out or break active sessions.`,
+    );
+  }
   for (const warning of data.warnings) {
     detailLines.push(`Warning: ${warning}`);
   }

@@ -148,6 +148,23 @@ describe("bak wire/v1 validation guards", () => {
     assert.throws(() => parseSnapEnvelope(bad), SchemaValidationError);
   });
 
+  it("accepts dacl-present-unverified store_mode and rejects invalid modes", () => {
+    const winStatus = structuredClone(
+      loadFixture("status.json"),
+    ) as Record<string, unknown>;
+    const security = (winStatus["data"] as Record<string, unknown>)[
+      "security"
+    ] as Record<string, unknown>;
+    security["store_mode"] = "dacl-present-unverified";
+    assert.equal(
+      parseStatusEnvelope(winStatus).data.security.store_mode,
+      "dacl-present-unverified",
+    );
+
+    security["store_mode"] = "world-readable";
+    assert.throws(() => parseStatusEnvelope(winStatus), SchemaValidationError);
+  });
+
   it("rejects include_credentials=true without enabled timestamp", () => {
     const status = structuredClone(
       loadFixture("status.json"),
