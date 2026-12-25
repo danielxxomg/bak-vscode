@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "publisher": "danielxxomg",
   "license": "MIT",
+  "icon": "images/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/danielxxomg/bak-vscode.git"
@@ -35,14 +36,7 @@
   },
   "main": "./dist/src/extension.js",
   "activationEvents": [
-    "onStartupFinished",
-    "onCommand:bak.status",
-    "onCommand:bak.snap",
-    "onCommand:bak.diff",
-    "onCommand:bak.restore",
-    "onCommand:bak.undo",
-    "onCommand:bak.doctor",
-    "onCommand:bak.toggleCredentials"
+    "onStartupFinished"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -112,7 +106,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@types/vscode": "^1.85.0",
+    "@types/vscode": "1.85.0",
     "typescript": "^5.7.0"
   }
 }
