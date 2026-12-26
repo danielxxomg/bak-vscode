@@ -36,14 +36,14 @@ Please include:
 - Every CLI call runs through `node:child_process.execFile` with `shell: false`, `windowsHide: true`, a `30_000 ms` timeout, and a `1 MiB` `maxBuffer` limit (`src/cli.ts`).
 - Snapshot identifiers, snapshot references, and confirmation tokens are validated against strict regular expressions (`SNAPSHOT_ID_RE`, `SNAPSHOT_REF_RE`, `CONFIRM_TOKEN_RE`) before being added to argv.
 - `bak list --limit` is clamped to `1..200`.
-- Unit tests (`test/cli-security.test.ts`) guard against introducing `exec`, `execSync`, `spawn`, `shell: true`, or `--show-secrets`.
+- Unit tests (`test/cli-security.test.ts`, `test/format.test.ts`, `test/controller.test.ts`) guard against introducing `exec`, `execSync`, `spawn`, `shell: true`, `--show-secrets`, codicon injection, and unverified `include_credentials` updates.
 
 ### Untrusted Workspace Isolation
 
 - `capabilities.untrustedWorkspaces.supported` is `true` in `package.json`.
 - `bak.binaryPath` is declared with `"scope": "machine"`.
 - `resolveBinaryPath` reads `globalValue` only, ignoring `workspaceValue` and `workspaceFolderValue` so untrusted `.vscode/settings.json` files cannot redirect execution.
-- Paths containing NUL bytes or relative path separators (`/` or `\`) are rejected and fall back to `"bak"`.
+- Paths containing NUL bytes or relative path separators (`/` or `\`) are rejected, log a sanitized warning to the `bak` Output channel, and fall back to `"bak"`.
 
 ### Zero Credential or Passphrase Storage
 
@@ -67,8 +67,6 @@ Please include:
 ## Known Limitations
 
 - **Local CAS storage at rest:** `bak` local snapshots use gzip compression and OS filesystem permissions, not encryption at rest; rely on OS full-disk encryption for local confidentiality. Portable exports use `age` encryption via `bak export`.
-- **Silent `binaryPath` fallback:** invalid user-level `bak.binaryPath` values (relative paths with separators, NUL bytes) fall back silently to `"bak"` without emitting a notification.
 - **Minimal error diagnostics:** `stderr` is discarded when invoking `bak` to avoid leaking sensitive output, which reduces crash detail if `bak` exits without a JSON envelope.
 - **Publish CLI transitive resolution:** `publish.yml` downloads `@vscode/vsce` and `ovsx` as integrity-checked top-level tarballs (SHA-512) rather than maintaining hundreds of transitive packages in `package-lock.json`; transitive dependencies resolve at publish time.
-- **Extension-host test coverage:** `src/cli.ts`, `src/format.ts`, `src/request-guard.ts`, and `src/types.ts` are covered by Node unit tests; `src/extension.ts` currently has no automated VS Code extension-host test suite.
-- **`setIncludeCredentials` echo check:** the current `parseConfigEnvelope` validates the envelope shape but does not yet verify that the returned value matches the requested boolean.
+- **Thin VS Code adapter coverage:** `src/cli.ts`, `src/controller.ts`, `src/format.ts`, `src/request-guard.ts`, and `src/types.ts` are covered by Node unit tests; the thin `src/extension.ts` VS Code API wiring shell has no automated Electron extension-host suite yet.

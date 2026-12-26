@@ -9,6 +9,7 @@ import path from "node:path";
 import {
   BakCliError,
   CONFIRM_TOKEN_RE,
+  CURSOR_RE,
   SNAPSHOT_ID_RE,
   SNAPSHOT_REF_RE,
   SchemaValidationError,
@@ -72,6 +73,10 @@ export interface ConfigurationInspectLike {
     | undefined;
 }
 
+export interface ResolveBinaryPathOptions {
+  onRejected?: ((reason: string) => void) | undefined;
+}
+
 /**
  * Resolves `bak.binaryPath` strictly from user-level (`globalValue`) settings.
  * Workspace and workspace-folder overrides (`.vscode/settings.json`) are always
@@ -79,21 +84,45 @@ export interface ConfigurationInspectLike {
  */
 export function resolveBinaryPath(
   config: ConfigurationInspectLike | undefined,
+  options?: ResolveBinaryPathOptions,
 ): string {
   const inspected = config?.inspect<unknown>("binaryPath");
   const candidate = inspected?.globalValue;
+  if (candidate === undefined) {
+    return DEFAULT_BINARY_PATH;
+  }
   if (typeof candidate !== "string") {
+    options?.onRejected?.("must be a string");
     return DEFAULT_BINARY_PATH;
   }
   const trimmed = candidate.trim();
-  if (trimmed.length === 0 || trimmed.includes("\0")) {
+  if (trimmed.length === 0) {
+    options?.onRejected?.("empty value");
+    return DEFAULT_BINARY_PATH;
+  }
+  if (trimmed.includes("\0")) {
+    options?.onRejected?.("contains NUL byte");
     return DEFAULT_BINARY_PATH;
   }
   const hasPathSeparator = trimmed.includes("/") || trimmed.includes("\\");
   if (hasPathSeparator && !path.isAbsolute(trimmed)) {
+    options?.onRejected?.("relative path with separator");
     return DEFAULT_BINARY_PATH;
   }
   return trimmed;
+}
+
+function assertValidCursor(cursor: string): string {
+  if (!CURSOR_RE.test(cursor)) {
+    throw new BakCliError({
+      code: "VALIDATION_ERROR",
+      message: "invalid pagination cursor format",
+      retryable: false,
+      hint: "use the next_cursor returned by bak list --json",
+      exitCode: 2,
+    });
+  }
+  return cursor;
 }
 
 function assertValidSnapshotId(snapshotId: string): string {
@@ -231,6 +260,19 @@ export class BakClient {
       });
     }
 
+    if (
+      result.error &&
+      (result.error.code === "EACCES" || result.error.code === "EPERM")
+    ) {
+      throw new BakCliError({
+        code: "EXEC_FAILED",
+        message: "permission denied executing the configured bak binary",
+        retryable: false,
+        hint: "check execute permissions on the configured bak.binaryPath",
+        exitCode: null,
+      });
+    }
+
     // Check maxBuffer and timeout before parsing stdout so truncated JSON
     // is never misreported as INVALID_OUTPUT, and maxBuffer kills are not
     // misclassified as TIMEOUT.
@@ -253,6 +295,20 @@ export class BakClient {
         message: `bak command timed out after ${this.timeoutMs} ms`,
         retryable: true,
         hint: "retry once lock or filesystem activity clears, or run bak doctor",
+        exitCode: null,
+      });
+    }
+
+    if (
+      result.error &&
+      typeof result.error.signal === "string" &&
+      result.error.signal.length > 0
+    ) {
+      throw new BakCliError({
+        code: "EXEC_FAILED",
+        message: `bak command was terminated by signal ${result.error.signal}`,
+        retryable: false,
+        hint: "retry once system pressure clears, or run bak doctor",
         exitCode: null,
       });
     }
@@ -348,13 +404,18 @@ export class BakClient {
     return this.runParsed(["snap", "--if-changed", "--json"], parseSnapEnvelope);
   }
 
-  list(limit = 25): Promise<BakSuccessEnvelope<"list", ListData>> {
+  list(
+    limit = 25,
+    cursor?: string,
+  ): Promise<BakSuccessEnvelope<"list", ListData>> {
     const normalized = Number.isFinite(limit) ? Math.trunc(limit) : 25;
     const clamped = Math.max(1, Math.min(200, normalized));
-    return this.runParsed(
-      ["list", "--limit", String(clamped), "--json"],
-      parseListEnvelope,
-    );
+    const args: string[] = ["list", "--limit", String(clamped)];
+    if (cursor !== undefined) {
+      args.push("--cursor", assertValidCursor(cursor));
+    }
+    args.push("--json");
+    return this.runParsed(args, parseListEnvelope);
   }
 
   diff(
@@ -414,12 +475,23 @@ export class BakClient {
     return this.runParsed(["doctor", "--json"], parseDoctorEnvelope);
   }
 
-  setIncludeCredentials(
+  async setIncludeCredentials(
     enabled: boolean,
   ): Promise<BakSuccessEnvelope<"config", ConfigData>> {
-    return this.runParsed(
+    const response = await this.runParsed(
       ["config", "set", "include_credentials", enabled ? "true" : "false", "--json"],
       parseConfigEnvelope,
     );
+    const echoed = response.data["include_credentials"];
+    if (typeof echoed !== "boolean" || echoed !== enabled) {
+      throw new BakCliError({
+        code: "INVALID_OUTPUT",
+        message: `bak config set echoed unexpected include_credentials value (expected ${enabled})`,
+        retryable: false,
+        hint: "run bak config get include_credentials --json to verify current state",
+        exitCode: 0,
+      });
+    }
+    return response;
   }
 }

@@ -6,6 +6,7 @@ import {
   BakClient,
   DEFAULT_BINARY_PATH,
   resolveBinaryPath,
+  type ExecFileError,
   type ExecFileFn,
   type ExecFileOptions,
 } from "../src/cli";
@@ -28,7 +29,7 @@ function makeStubExec(
   response: {
     stdout?: string;
     stderr?: string;
-    error?: (Error & { code?: string | number }) | null;
+    error?: ExecFileError | null;
   },
 ): { execFileFn: ExecFileFn; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
@@ -66,6 +67,32 @@ describe("BakClient shell-free execution & argument safety", () => {
     assert.deepEqual(listStub.calls[0]?.args, ["list", "--limit", "25", "--json"]);
     assert.equal(listStub.calls[0]?.options.shell, false);
 
+    const listCursorStub = makeStubExec({ stdout: loadFixtureText("list.json") });
+    await new BakClient({ binaryPath: "bak", execFileFn: listCursorStub.execFileFn }).list(
+      25,
+      "snap_20261225T030000Z_11223344",
+    );
+    assert.deepEqual(listCursorStub.calls[0]?.args, [
+      "list",
+      "--limit",
+      "25",
+      "--cursor",
+      "snap_20261225T030000Z_11223344",
+      "--json",
+    ]);
+    await new BakClient({ binaryPath: "bak", execFileFn: listCursorStub.execFileFn }).list(
+      25,
+      "cur_20261225T030000Z_11223344",
+    );
+    assert.deepEqual(listCursorStub.calls[1]?.args, [
+      "list",
+      "--limit",
+      "25",
+      "--cursor",
+      "cur_20261225T030000Z_11223344",
+      "--json",
+    ]);
+
     const diffStub = makeStubExec({ stdout: loadFixtureText("diff.json") });
     await new BakClient({ binaryPath: "bak", execFileFn: diffStub.execFileFn }).diff();
     assert.deepEqual(diffStub.calls[0]?.args, ["diff", "--json"]);
@@ -81,7 +108,16 @@ describe("BakClient shell-free execution & argument safety", () => {
         schema_version: 1,
         ok: true,
         command: "config",
-        data: { key: "include_credentials", value: true },
+        data: {
+          action: "set",
+          include_credentials: true,
+          include_credentials_enabled_at: "2026-12-25T04:00:00Z",
+          debounce_seconds: 30,
+          volatile_debounce_seconds: 900,
+          symlink_policy: "preserve-safe",
+          key: "include_credentials",
+          value: "true",
+        },
         warnings: [],
         error: null,
       }),
@@ -98,6 +134,53 @@ describe("BakClient shell-free execution & argument safety", () => {
       "--json",
     ]);
     assert.equal(cfgStub.calls[0]?.options.shell, false);
+
+    const cfgMismatchStub = makeStubExec({
+      stdout: JSON.stringify({
+        schema_version: 1,
+        ok: true,
+        command: "config",
+        data: { action: "set", include_credentials: false },
+        warnings: [],
+        error: null,
+      }),
+    });
+    await assert.rejects(
+      () =>
+        new BakClient({
+          binaryPath: "bak",
+          execFileFn: cfgMismatchStub.execFileFn,
+        }).setIncludeCredentials(true),
+      (err: unknown) => {
+        assert.ok(err instanceof BakCliError);
+        assert.equal(err.code, "INVALID_OUTPUT");
+        assert.match(err.message, /unexpected include_credentials/);
+        return true;
+      },
+    );
+
+    const cfgMissingBoolStub = makeStubExec({
+      stdout: JSON.stringify({
+        schema_version: 1,
+        ok: true,
+        command: "config",
+        data: { key: "include_credentials", value: "true" },
+        warnings: [],
+        error: null,
+      }),
+    });
+    await assert.rejects(
+      () =>
+        new BakClient({
+          binaryPath: "bak",
+          execFileFn: cfgMissingBoolStub.execFileFn,
+        }).setIncludeCredentials(true),
+      (err: unknown) => {
+        assert.ok(err instanceof BakCliError);
+        assert.equal(err.code, "INVALID_OUTPUT");
+        return true;
+      },
+    );
   });
 
   it("clamps list limit within 1..200 and falls back for non-finite values", async () => {
@@ -181,6 +264,7 @@ describe("BakClient shell-free execution & argument safety", () => {
       BakCliError,
     );
     assert.throws(() => client.diff("--show-secrets"), BakCliError);
+    assert.throws(() => client.list(25, "--show-secrets"), BakCliError);
     assert.equal(neverCalled.calls.length, 0);
   });
 
@@ -324,6 +408,48 @@ describe("BakClient shell-free execution & argument safety", () => {
         return true;
       },
     );
+
+    for (const permCode of ["EACCES", "EPERM"] as const) {
+      const permErr = Object.assign(new Error(`spawn ${permCode}`), {
+        code: permCode,
+      });
+      const permStub = makeStubExec({ error: permErr });
+      await assert.rejects(
+        () =>
+          new BakClient({
+            binaryPath: "/usr/local/bin/bak",
+            execFileFn: permStub.execFileFn,
+          }).status(),
+        (err: unknown) => {
+          assert.ok(err instanceof BakCliError);
+          assert.equal(err.code, "EXEC_FAILED");
+          assert.equal(err.retryable, false);
+          assert.match(err.message, /permission denied/i);
+          return true;
+        },
+      );
+    }
+
+    const externalSignal = Object.assign(new Error("killed externally"), {
+      killed: false,
+      signal: "SIGTERM",
+      code: null,
+    });
+    const signalStub = makeStubExec({ error: externalSignal });
+    await assert.rejects(
+      () =>
+        new BakClient({
+          binaryPath: "bak",
+          execFileFn: signalStub.execFileFn,
+        }).status(),
+      (err: unknown) => {
+        assert.ok(err instanceof BakCliError);
+        assert.equal(err.code, "EXEC_FAILED");
+        assert.equal(err.retryable, false);
+        assert.match(err.message, /signal SIGTERM/);
+        return true;
+      },
+    );
   });
 });
 
@@ -351,25 +477,61 @@ describe("Workspace settings & manifest security invariants", () => {
     });
     assert.equal(globalResolved, "/usr/local/bin/bak");
 
-    const nulRejected = resolveBinaryPath({
-      inspect<T>() {
-        return {
-          globalValue: "/usr/local/bin/bak\0evil" as T,
-        };
-      },
-    });
-    assert.equal(nulRejected, DEFAULT_BINARY_PATH);
-
-    for (const relativePath of ["./bak", "../evil/bak", "dir\\bak", "sub/bak"]) {
-      const rejected = resolveBinaryPath({
+    const rejectedReasons: string[] = [];
+    const nulRejected = resolveBinaryPath(
+      {
         inspect<T>() {
           return {
-            globalValue: relativePath as T,
+            globalValue: "/secret/user/bak\0evil" as T,
           };
         },
-      });
+      },
+      { onRejected: (reason) => rejectedReasons.push(reason) },
+    );
+    assert.equal(nulRejected, DEFAULT_BINARY_PATH);
+    assert.deepEqual(rejectedReasons, ["contains NUL byte"]);
+    assert.equal(rejectedReasons[0]?.includes("/secret/user"), false);
+
+    const relativeReasons: string[] = [];
+    for (const relativePath of ["./bak", "../evil/bak", "dir\\bak", "sub/bak"]) {
+      const rejected = resolveBinaryPath(
+        {
+          inspect<T>() {
+            return {
+              globalValue: relativePath as T,
+            };
+          },
+        },
+        { onRejected: (reason) => relativeReasons.push(reason) },
+      );
       assert.equal(rejected, DEFAULT_BINARY_PATH, `expected reject for ${relativePath}`);
     }
+    assert.deepEqual(relativeReasons, [
+      "relative path with separator",
+      "relative path with separator",
+      "relative path with separator",
+      "relative path with separator",
+    ]);
+
+    const emptyReasons: string[] = [];
+    assert.equal(
+      resolveBinaryPath(
+        { inspect<T>() { return { globalValue: "   " as T }; } },
+        { onRejected: (reason) => emptyReasons.push(reason) },
+      ),
+      DEFAULT_BINARY_PATH,
+    );
+    assert.deepEqual(emptyReasons, ["empty value"]);
+
+    const nonStringReasons: string[] = [];
+    assert.equal(
+      resolveBinaryPath(
+        { inspect<T>() { return { globalValue: 42 as T }; } },
+        { onRejected: (reason) => nonStringReasons.push(reason) },
+      ),
+      DEFAULT_BINARY_PATH,
+    );
+    assert.deepEqual(nonStringReasons, ["must be a string"]);
 
     const bareCommand = resolveBinaryPath({
       inspect<T>() {

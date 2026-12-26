@@ -96,7 +96,13 @@ export function activate(context: vscode.ExtensionContext): void {
     createClient: () => {
       const config = vscode.workspace.getConfiguration("bak");
       return new BakClient({
-        binaryPath: resolveBinaryPath(config),
+        binaryPath: resolveBinaryPath(config, {
+          onRejected: (reason) => {
+            output.appendLine(
+              `[warning] ignoring invalid user-level bak.binaryPath (${reason}); falling back to "bak"`,
+            );
+          },
+        }),
       });
     },
     setStatusBar: (view) => applyStatusBar(statusBar, view),
@@ -120,12 +126,19 @@ export function activate(context: vscode.ExtensionContext): void {
       return choice === modal.confirmLabel;
     },
     pickSnapshot: async (items, options) => {
-      return vscode.window.showQuickPick([...items], {
+      const quickItems = items.map((choice) => ({
+        label: choice.label,
+        description: choice.description,
+        detail: choice.detail,
+        choice,
+      }));
+      const picked = await vscode.window.showQuickPick(quickItems, {
         title: options.title,
         placeHolder: options.placeHolder,
         matchOnDescription: true,
         matchOnDetail: true,
       });
+      return picked?.choice;
     },
     pickDoctorItem: async (items, options) => {
       const quickItems = items.map((item) => ({
@@ -149,6 +162,11 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("bak.binaryPath")) {
         void controller.refreshStatus(false);
+      }
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.uri.toString() === DIFF_URI.toString()) {
+        controller.clearDiff();
       }
     }),
     vscode.commands.registerCommand("bak.status", () => controller.refreshStatus(true)),

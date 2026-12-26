@@ -261,6 +261,7 @@ export interface DoctorData {
 export type ConfigData = Record<string, unknown>;
 
 export const SNAPSHOT_ID_RE = /^snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$/;
+export const CURSOR_RE = /^(?:snap|cur)_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$/;
 export const CONFIRM_TOKEN_RE = /^ctok_[0-9a-f]{16}$/;
 export const UTC_TIMESTAMP_RE =
   /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$/;

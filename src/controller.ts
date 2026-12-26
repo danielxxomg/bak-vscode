@@ -1,7 +1,8 @@
 /**
  * Pure extension orchestration controller for `bak-vscode`.
- * Zero VS Code imports so status refresh, restore/undo flows, diff previews,
- * doctor reporting, and credential toggles are unit-tested directly under Node.
+ * Zero VS Code imports so status refresh, paginated snapshot pickers,
+ * double-restore locking, diff previews, doctor reporting, and credential
+ * toggles are unit-tested directly under Node.
  */
 
 import {
@@ -18,7 +19,6 @@ import {
   formatToggleCredentialsModal,
   type DoctorPickView,
   type ModalSpec,
-  type SnapshotPickView,
   type StatusBarPresentation,
 } from "./format";
 import { LatestRequestGuard } from "./request-guard";
@@ -34,10 +34,37 @@ import {
   type StatusData,
 } from "./types";
 
+const LIST_PAGE_SIZE = 25;
+
+export type SnapshotPickChoice =
+  | {
+      kind: "latest";
+      label: string;
+      description: string;
+      detail: string;
+    }
+  | {
+      kind: "snapshot";
+      label: string;
+      description: string;
+      detail: string;
+      snapshotId: string;
+    }
+  | {
+      kind: "load_more";
+      label: string;
+      description: string;
+      detail: string;
+      cursor: string;
+    };
+
 export interface BakClientLike {
   status(): Promise<BakSuccessEnvelope<"status", StatusData>>;
   snap(): Promise<BakSuccessEnvelope<"snap", SnapData>>;
-  list(limit?: number): Promise<BakSuccessEnvelope<"list", ListData>>;
+  list(
+    limit?: number,
+    cursor?: string,
+  ): Promise<BakSuccessEnvelope<"list", ListData>>;
   diff(from?: string, to?: string): Promise<BakSuccessEnvelope<"diff", DiffData>>;
   restorePreview(
     snapshotId: string,
@@ -66,9 +93,9 @@ export interface BakControllerHost {
   showError(message: string): void;
   confirmModal(modal: ModalSpec): Promise<boolean>;
   pickSnapshot(
-    items: readonly SnapshotPickView[],
+    items: readonly SnapshotPickChoice[],
     options: { title: string; placeHolder: string },
-  ): Promise<SnapshotPickView | undefined>;
+  ): Promise<SnapshotPickChoice | undefined>;
   pickDoctorItem(
     items: readonly DoctorPickView[],
     options: { title: string; placeHolder: string },
@@ -94,6 +121,7 @@ function toBakError(error: unknown): BakCliError {
 export class BakController {
   private readonly host: BakControllerHost;
   private readonly statusRefreshGuard = new LatestRequestGuard();
+  private mutationInFlight = false;
 
   constructor(host: BakControllerHost) {
     this.host = host;
@@ -142,6 +170,77 @@ export class BakController {
     }
   }
 
+  private async pickSnapshotPaginated(
+    client: BakClientLike,
+    options: {
+      title: string;
+      placeHolder: string;
+      includeLatest: boolean;
+    },
+  ): Promise<
+    | { kind: "latest" }
+    | { kind: "snapshot"; snapshotId: string }
+    | { kind: "empty" }
+    | { kind: "cancelled" }
+  > {
+    const accumulated: SnapshotPickChoice[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+
+    for (;;) {
+      const page = await client.list(LIST_PAGE_SIZE, cursor);
+      for (const snap of page.data.snapshots) {
+        accumulated.push({
+          kind: "snapshot",
+          ...formatSnapshotPickItem(snap),
+        });
+      }
+
+      if (accumulated.length === 0 && !options.includeLatest) {
+        return { kind: "empty" };
+      }
+
+      const items: SnapshotPickChoice[] = [];
+      if (options.includeLatest) {
+        items.push({
+          kind: "latest",
+          label: "Latest snapshot -> live",
+          description: "default",
+          detail: "Show masked diff against the most recent snapshot",
+        });
+      }
+      items.push(...accumulated);
+
+      const nextCursor = page.data.next_cursor;
+      if (nextCursor !== null && !seenCursors.has(nextCursor)) {
+        items.push({
+          kind: "load_more",
+          label: "Load older snapshots...",
+          description: `${accumulated.length} loaded`,
+          detail: `Fetch next ${LIST_PAGE_SIZE} snapshots from history`,
+          cursor: nextCursor,
+        });
+      }
+
+      const picked = await this.host.pickSnapshot(items, {
+        title: options.title,
+        placeHolder: options.placeHolder,
+      });
+      if (!picked) {
+        return { kind: "cancelled" };
+      }
+      if (picked.kind === "load_more") {
+        seenCursors.add(picked.cursor);
+        cursor = picked.cursor;
+        continue;
+      }
+      if (picked.kind === "latest") {
+        return { kind: "latest" };
+      }
+      return { kind: "snapshot", snapshotId: picked.snapshotId };
+    }
+  }
+
   private async executeRestore(
     kind: "restore" | "undo",
     snapshotId?: string,
@@ -182,6 +281,24 @@ export class BakController {
     await this.refreshStatus(false);
   }
 
+  private async withMutationLock(
+    action: "restore" | "undo",
+    run: () => Promise<void>,
+  ): Promise<void> {
+    if (this.mutationInFlight) {
+      const msg = "bak: another restore or undo operation is already in progress.";
+      this.host.appendOutput(`[${action}] ignored: mutation already in flight`);
+      this.host.showWarning(msg);
+      return;
+    }
+    this.mutationInFlight = true;
+    try {
+      await run();
+    } finally {
+      this.mutationInFlight = false;
+    }
+  }
+
   async runSnapFlow(): Promise<void> {
     try {
       const response = await this.host.createClient().snap();
@@ -198,7 +315,19 @@ export class BakController {
 
   async runDiffFlow(): Promise<void> {
     try {
-      const response = await this.host.createClient().diff();
+      const client = this.host.createClient();
+      const choice = await this.pickSnapshotPaginated(client, {
+        title: "bak: Select Baseline for Masked Diff",
+        placeHolder: "Compare latest snapshot or pick an older snapshot",
+        includeLatest: true,
+      });
+      if (choice.kind === "cancelled") {
+        return;
+      }
+      const response =
+        choice.kind === "snapshot"
+          ? await client.diff(choice.snapshotId, "live")
+          : await client.diff();
       const content = formatDiffDocument(response.data, response.warnings);
       await this.host.showDiffDocument(content);
     } catch (unknownErr) {
@@ -209,38 +338,42 @@ export class BakController {
   }
 
   async runRestoreFlow(): Promise<void> {
-    try {
-      const list = await this.host.createClient().list(25);
-      if (list.data.snapshots.length === 0) {
-        this.host.showInfo("bak: no snapshots found.");
-        return;
+    await this.withMutationLock("restore", async () => {
+      try {
+        const choice = await this.pickSnapshotPaginated(
+          this.host.createClient(),
+          {
+            title: "bak: Select Snapshot to Restore (Dry-Run Preview First)",
+            placeHolder: "Choose a snapshot",
+            includeLatest: false,
+          },
+        );
+        if (choice.kind === "empty") {
+          this.host.showInfo("bak: no snapshots found.");
+          return;
+        }
+        if (choice.kind !== "snapshot") {
+          return;
+        }
+        await this.executeRestore("restore", choice.snapshotId);
+      } catch (unknownErr) {
+        const err = toBakError(unknownErr);
+        this.logError("restore", err);
+        this.host.showError(formatCliError(err));
       }
-      const items = list.data.snapshots.map((snap) =>
-        formatSnapshotPickItem(snap),
-      );
-      const picked = await this.host.pickSnapshot(items, {
-        title: "bak: Select Snapshot to Restore (Dry-Run Preview First)",
-        placeHolder: "Choose a snapshot",
-      });
-      if (!picked) {
-        return;
-      }
-      await this.executeRestore("restore", picked.snapshotId);
-    } catch (unknownErr) {
-      const err = toBakError(unknownErr);
-      this.logError("restore", err);
-      this.host.showError(formatCliError(err));
-    }
+    });
   }
 
   async runUndoFlow(): Promise<void> {
-    try {
-      await this.executeRestore("undo");
-    } catch (unknownErr) {
-      const err = toBakError(unknownErr);
-      this.logError("undo", err);
-      this.host.showError(formatCliError(err));
-    }
+    await this.withMutationLock("undo", async () => {
+      try {
+        await this.executeRestore("undo");
+      } catch (unknownErr) {
+        const err = toBakError(unknownErr);
+        this.logError("undo", err);
+        this.host.showError(formatCliError(err));
+      }
+    });
   }
 
   async runDoctorFlow(): Promise<void> {
