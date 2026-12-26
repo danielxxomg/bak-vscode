@@ -6,6 +6,10 @@
   "publisher": "danielxxomg",
   "license": "MIT",
   "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#04060c",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/danielxxomg/bak-vscode.git"
