@@ -102,6 +102,7 @@
     "compile": "tsc -p tsconfig.json",
     "watch": "tsc -watch -p tsconfig.json",
     "test": "npm run compile && node --test dist/test/*.test.js",
+    "test:coverage": "npm run compile && node --test --experimental-test-coverage --test-coverage-lines=85 dist/test/*.test.js",
     "check": "npm run compile && npm test",
     "vscode:prepublish": "npm run compile"
   },
