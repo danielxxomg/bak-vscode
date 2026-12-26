@@ -71,7 +71,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: npm
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci
@@ -89,7 +89,7 @@ jobs:
         env:
           VSCE_VERSION: "4.1.1"
           VSCE_INTEGRITY: "sha512-JYw4KtAmePIik4F+sGZo8GAfX6IApSQTBhXb28ivfmbzUoojfJHL9mupjV0E/cckzSdrxdu4jUCj8tKDddV5kQ=="
-        run: |
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
           tarball="${RUNNER_TEMP}/vsce-${VSCE_VERSION}.tgz"
           install_dir="${RUNNER_TEMP}/vsce"
@@ -169,7 +169,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: npm
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci
@@ -183,7 +183,7 @@ jobs:
         env:
           OVSX_VERSION: "1.5.0"
           OVSX_INTEGRITY: "sha512-ohEnUIrsZEGpbGs3yCIKo8ltMDOLZNy+P8SOV+g4IZzpBFojm1xA3X/TMnNb/sYULOLXFraYSTY2nflat0fgmQ=="
-        run: |
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
           tarball="${RUNNER_TEMP}/ovsx-${OVSX_VERSION}.tgz"
           install_dir="${RUNNER_TEMP}/ovsx"
