@@ -186,14 +186,34 @@ export class BakController {
     const accumulated: SnapshotPickChoice[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
+    let nextCursor: string | null = null;
 
     for (;;) {
-      const page = await client.list(LIST_PAGE_SIZE, cursor);
-      for (const snap of page.data.snapshots) {
-        accumulated.push({
-          kind: "snapshot",
-          ...formatSnapshotPickItem(snap),
-        });
+      try {
+        const page = await client.list(LIST_PAGE_SIZE, cursor);
+        for (const snap of page.data.snapshots) {
+          accumulated.push({
+            kind: "snapshot",
+            ...formatSnapshotPickItem(snap),
+          });
+        }
+        nextCursor = page.data.next_cursor;
+      } catch (unknownErr) {
+        if (!options.includeLatest) {
+          throw unknownErr;
+        }
+        const err = toBakError(unknownErr);
+        this.logError("diff-list", err);
+        if (accumulated.length === 0) {
+          this.host.showWarning(
+            "bak: snapshot list unavailable; showing latest masked diff.",
+          );
+          return { kind: "latest" };
+        }
+        this.host.showWarning(
+          "bak: could not load older snapshots; showing loaded history.",
+        );
+        nextCursor = null;
       }
 
       if (accumulated.length === 0 && !options.includeLatest) {
@@ -211,7 +231,6 @@ export class BakController {
       }
       items.push(...accumulated);
 
-      const nextCursor = page.data.next_cursor;
       if (nextCursor !== null && !seenCursors.has(nextCursor)) {
         items.push({
           kind: "load_more",
@@ -406,6 +425,7 @@ export class BakController {
   }
 
   async runToggleCredentialsFlow(): Promise<void> {
+    let attemptedWrite = false;
     try {
       const client = this.host.createClient();
       const status = await client.status();
@@ -419,6 +439,7 @@ export class BakController {
         return;
       }
 
+      attemptedWrite = true;
       await client.setIncludeCredentials(targetEnabled);
       this.host.appendOutput(
         `[toggleCredentials] include_credentials set to ${targetEnabled}`,
@@ -437,6 +458,11 @@ export class BakController {
       const err = toBakError(unknownErr);
       this.logError("toggleCredentials", err);
       this.host.showError(formatCliError(err));
+      if (attemptedWrite) {
+        // Reconcile the effective setting (or mark status as error/unknown)
+        // because bak may have committed the change before the ack failed.
+        await this.refreshStatus(false);
+      }
     }
   }
 

@@ -548,4 +548,176 @@ describe("BakController", () => {
     assert.deepEqual(hCancel.setCredsCalls, []);
     assert.ok(hCancel.output.some((l) => l.includes("cancelled by user")));
   });
+
+  it("reconciles status bar when setIncludeCredentials fails after write attempt", async () => {
+    const statusEnv = parseStatusEnvelope(loadJson("status.json"));
+    let statusCalls = 0;
+    const h = makeHarness({
+      client: {
+        status: async () => {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            return structuredClone(statusEnv);
+          }
+          // Simulate bak having enabled credentials despite unverified ack.
+          return {
+            ...structuredClone(statusEnv),
+            data: {
+              ...statusEnv.data,
+              security: {
+                include_credentials: true,
+                include_credentials_enabled_at: "2026-12-26T00:00:00Z",
+                store_mode: "0700",
+              },
+            },
+          };
+        },
+        setIncludeCredentials: async () => {
+          throw new BakCliError({
+            code: "INVALID_OUTPUT",
+            message: "bak config set echoed unexpected include_credentials value",
+            retryable: false,
+            hint: "verify state",
+            exitCode: 0,
+          });
+        },
+      },
+    });
+    await h.controller.runToggleCredentialsFlow();
+    assert.equal(h.errors.length, 1);
+    assert.equal(statusCalls, 2);
+    assert.equal(h.statusBars.length, 1);
+    assert.match(h.statusBars[0]!.text, /CREDS ON/);
+
+    // When reconciliation status() also fails, status bar must become error/unknown.
+    let failStatusCalls = 0;
+    const hStatusFail = makeHarness({
+      client: {
+        status: async () => {
+          failStatusCalls += 1;
+          if (failStatusCalls === 1) {
+            return structuredClone(statusEnv);
+          }
+          throw new BakCliError({
+            code: "TIMEOUT",
+            message: "timed out",
+            retryable: true,
+            hint: null,
+            exitCode: null,
+          });
+        },
+        setIncludeCredentials: async () => {
+          throw new BakCliError({
+            code: "INVALID_OUTPUT",
+            message: "bad echo",
+            retryable: false,
+            hint: null,
+            exitCode: 0,
+          });
+        },
+      },
+    });
+    await hStatusFail.controller.runToggleCredentialsFlow();
+    assert.equal(failStatusCalls, 2);
+    assert.equal(hStatusFail.statusBars[0]?.text, "bak error");
+
+    // Pre-write failure (initial status() fails) must not double-refresh.
+    let preWriteCalls = 0;
+    const hPreWrite = makeHarness({
+      client: {
+        status: async () => {
+          preWriteCalls += 1;
+          throw new BakCliError({
+            code: "TIMEOUT",
+            message: "timed out",
+            retryable: true,
+            hint: null,
+            exitCode: null,
+          });
+        },
+      },
+    });
+    await hPreWrite.controller.runToggleCredentialsFlow();
+    assert.equal(preWriteCalls, 1);
+    assert.equal(hPreWrite.statusBars.length, 0);
+  });
+
+  it("falls back to latest masked diff when snapshot list fails, while restore still fails", async () => {
+    const listEnv = parseListEnvelope(loadJson("list.json"));
+    const hDiffFallback = makeHarness({
+      client: {
+        list: async () => {
+          throw new BakCliError({
+            code: "TIMEOUT",
+            message: "list timed out",
+            retryable: true,
+            hint: null,
+            exitCode: null,
+          });
+        },
+      },
+    });
+    await hDiffFallback.controller.runDiffFlow();
+    assert.deepEqual(hDiffFallback.diffCalls, [[undefined, undefined]]);
+    assert.equal(hDiffFallback.diffs.length, 1);
+    assert.equal(hDiffFallback.errors.length, 0);
+    assert.ok(hDiffFallback.warnings.some((w) => w.includes("snapshot list unavailable")));
+
+    // Second-page failure keeps already-loaded snapshots selectable without load_more.
+    let pickStep = 0;
+    const hPage2Fail = makeHarness({
+      client: {
+        list: async (_limit, cursor) => {
+          if (!cursor) {
+            return {
+              ...listEnv,
+              data: {
+                limit: 25,
+                next_cursor: "snap_20261225T030000Z_11223344",
+                snapshots: [listEnv.data.snapshots[0]!],
+              },
+            };
+          }
+          throw new BakCliError({
+            code: "INVALID_OUTPUT",
+            message: "bad page 2",
+            retryable: false,
+            hint: null,
+            exitCode: 0,
+          });
+        },
+      },
+      pickSnapshot: async (items) => {
+        pickStep += 1;
+        if (pickStep === 1) {
+          const more = items.find((i) => i.kind === "load_more");
+          assert.ok(more);
+          return more;
+        }
+        assert.equal(items.some((i) => i.kind === "load_more"), false);
+        return items.find((i) => i.kind === "snapshot");
+      },
+    });
+    await hPage2Fail.controller.runDiffFlow();
+    assert.deepEqual(hPage2Fail.diffCalls, [["snap_20261225T041812Z_a1b2c3d4", "live"]]);
+    assert.ok(hPage2Fail.warnings.some((w) => w.includes("could not load older snapshots")));
+
+    // Restore flow must still surface list errors instead of silently guessing a snapshot.
+    const hRestoreFail = makeHarness({
+      client: {
+        list: async () => {
+          throw new BakCliError({
+            code: "TIMEOUT",
+            message: "list timed out",
+            retryable: true,
+            hint: null,
+            exitCode: null,
+          });
+        },
+      },
+    });
+    await hRestoreFail.controller.runRestoreFlow();
+    assert.equal(hRestoreFail.errors.length, 1);
+    assert.match(hRestoreFail.errors[0]!, /TIMEOUT/);
+  });
 });
