@@ -13,3 +13,9 @@ updates:
     ignore:
       # Keep @types/vscode pinned to engines.vscode (^1.85.0) until the minimum engine is intentionally raised.
       - dependency-name: "@types/vscode"
+      # TypeScript 7 is a breaking major rewrite; stay on 5.x until deliberately migrated.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # Keep @types/node aligned with the VS Code extension-host Node runtime.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
