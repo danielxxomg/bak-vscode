@@ -71,7 +71,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: npm
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci
@@ -89,20 +89,20 @@ jobs:
         env:
           VSCE_VERSION: "4.1.1"
           VSCE_INTEGRITY: "sha512-JYw4KtAmePIik4F+sGZo8GAfX6IApSQTBhXb28ivfmbzUoojfJHL9mupjV0E/cckzSdrxdu4jUCj8tKDddV5kQ=="
-        run: |
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
           tarball="${RUNNER_TEMP}/vsce-${VSCE_VERSION}.tgz"
           install_dir="${RUNNER_TEMP}/vsce"
           curl -fsSL "https://registry.npmjs.org/@vscode/vsce/-/vsce-${VSCE_VERSION}.tgz" -o "$tarball"
-          TARBALL="$tarball" EXPECTED_INTEGRITY="$VSCE_INTEGRITY" node -e '
-            const crypto = require("node:crypto");
-            const fs = require("node:fs");
-            const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.env.TARBALL)).digest("base64");
-            if (actual !== process.env.EXPECTED_INTEGRITY) {
-              console.error(`integrity mismatch: expected ${process.env.EXPECTED_INTEGRITY}, got ${actual}`);
-              process.exit(1);
-            }
-          '
+          TARBALL="$tarball" EXPECTED_INTEGRITY="$VSCE_INTEGRITY" node - <<'JS'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.env.TARBALL)).digest("base64");
+          if (actual !== process.env.EXPECTED_INTEGRITY) {
+            console.error(`integrity mismatch: expected ${process.env.EXPECTED_INTEGRITY}, got ${actual}`);
+            process.exit(1);
+          }
+          JS
           mkdir -p "$install_dir"
           npm install --prefix "$install_dir" --no-save --no-audit --no-fund "$tarball"
 
@@ -169,7 +169,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-          cache: npm
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci
@@ -183,20 +183,20 @@ jobs:
         env:
           OVSX_VERSION: "1.5.0"
           OVSX_INTEGRITY: "sha512-ohEnUIrsZEGpbGs3yCIKo8ltMDOLZNy+P8SOV+g4IZzpBFojm1xA3X/TMnNb/sYULOLXFraYSTY2nflat0fgmQ=="
-        run: |
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
           tarball="${RUNNER_TEMP}/ovsx-${OVSX_VERSION}.tgz"
           install_dir="${RUNNER_TEMP}/ovsx"
           curl -fsSL "https://registry.npmjs.org/ovsx/-/ovsx-${OVSX_VERSION}.tgz" -o "$tarball"
-          TARBALL="$tarball" EXPECTED_INTEGRITY="$OVSX_INTEGRITY" node -e '
-            const crypto = require("node:crypto");
-            const fs = require("node:fs");
-            const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.env.TARBALL)).digest("base64");
-            if (actual !== process.env.EXPECTED_INTEGRITY) {
-              console.error(`integrity mismatch: expected ${process.env.EXPECTED_INTEGRITY}, got ${actual}`);
-              process.exit(1);
-            }
-          '
+          TARBALL="$tarball" EXPECTED_INTEGRITY="$OVSX_INTEGRITY" node - <<'JS'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.env.TARBALL)).digest("base64");
+          if (actual !== process.env.EXPECTED_INTEGRITY) {
+            console.error(`integrity mismatch: expected ${process.env.EXPECTED_INTEGRITY}, got ${actual}`);
+            process.exit(1);
+          }
+          JS
           mkdir -p "$install_dir"
           npm install --prefix "$install_dir" --no-save --no-audit --no-fund "$tarball"
 

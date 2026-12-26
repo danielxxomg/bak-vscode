@@ -1,6 +1,7 @@
 /**
  * Pure presentation and formatting helpers for `bak-vscode`.
- * Zero VS Code API imports so every formatter is unit-tested directly under Node.
+ * Zero VS Code API imports or codicon markup so every formatter is unit-tested
+ * directly under Node and rendered safely by the extension adapter.
  */
 
 import {
@@ -14,7 +15,16 @@ import {
   type StatusData,
 } from "./types";
 
+export type SemanticIcon =
+  | "shield"
+  | "warning"
+  | "error"
+  | "history"
+  | "check"
+  | "skip";
+
 export interface StatusBarPresentation {
+  icon: SemanticIcon;
   text: string;
   tooltip: string;
   tone: "default" | "warning" | "error";
@@ -34,9 +44,40 @@ export interface SnapshotPickView {
 }
 
 export interface DoctorPickView {
+  icon: SemanticIcon;
   label: string;
   description: string;
   detail: string;
+}
+
+const CONTROL_CHARS_SINGLE_LINE_RE = /[\r\n\t\u0000-\u001f\u007f-\u009f]+/g;
+const CONTROL_CHARS_MULTI_LINE_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
+const CODICON_OPEN_RE = /\$\(/g;
+
+/**
+ * Collapses newlines/control characters and neutralizes VS Code `$(codicon)`
+ * sequences in single-line UI surfaces (status bar, QuickPick labels, notifications).
+ */
+export function sanitizeSingleLine(value: string): string {
+  return value
+    .replace(CONTROL_CHARS_SINGLE_LINE_RE, " ")
+    .replace(CODICON_OPEN_RE, "$ (")
+    .trim();
+}
+
+/**
+ * Strips non-printable control characters (keeping `\n` and `\t`) and neutralizes
+ * VS Code `$(codicon)` sequences in multi-line tooltips and modals.
+ */
+export function sanitizeMultiLine(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .replace(CONTROL_CHARS_MULTI_LINE_RE, "")
+    .replace(CODICON_OPEN_RE, "$ (");
+}
+
+function sanitizeDiffText(value: string): string {
+  return value.replace(/\r\n?/g, "\n").replace(CONTROL_CHARS_MULTI_LINE_RE, "");
 }
 
 function formatBytes(bytes: number): string {
@@ -60,7 +101,8 @@ export function formatStatusBar(
   if (!status) {
     if (error?.code === "BINARY_NOT_FOUND") {
       return {
-        text: "$(warning) bak missing",
+        icon: "warning",
+        text: "bak missing",
         tooltip: [
           "bak CLI was not found.",
           "Install bak or set user-level bak.binaryPath.",
@@ -70,9 +112,10 @@ export function formatStatusBar(
       };
     }
     return {
-      text: "$(error) bak error",
+      icon: "error",
+      text: "bak error",
       tooltip: error
-        ? `bak status failed: ${error.code} — ${error.message}`
+        ? `bak status failed: ${sanitizeSingleLine(error.code)} — ${sanitizeSingleLine(error.message)}`
         : "bak status unavailable. Click to retry.",
       tone: "error",
     };
@@ -80,27 +123,42 @@ export function formatStatusBar(
 
   const credsOn = status.security.include_credentials;
   const stale = status.scheduler.stale;
+  const degraded = status.state === "degraded";
   const drift = status.drifted_count;
+  const agents = status.tracked_agents.map(sanitizeSingleLine);
 
   const lines: string[] = [
     `bak state: ${status.state}`,
-    `Tracked agents: ${status.tracked_agents.length > 0 ? status.tracked_agents.join(", ") : "none"}`,
+    `Tracked agents: ${agents.length > 0 ? agents.join(", ") : "none"}`,
     `Drifted files: ${drift}`,
     status.last_snapshot
-      ? `Last snapshot: ${status.last_snapshot.id} (${status.last_snapshot.reason}, ${status.last_snapshot.created_at})`
+      ? `Last snapshot: ${sanitizeSingleLine(status.last_snapshot.id)} (${status.last_snapshot.reason}, ${sanitizeSingleLine(status.last_snapshot.created_at)})`
       : "Last snapshot: none",
     `Scheduler: ${status.scheduler.installed ? status.scheduler.backend : "not installed"}${stale ? " (STALE)" : ""}`,
-    `Store mode: ${status.security.store_mode}`,
+    `Store mode: ${sanitizeSingleLine(status.security.store_mode)}`,
   ];
 
   if (credsOn) {
-    lines.push(
-      `WARNING: Credentials INCLUDED since ${status.security.include_credentials_enabled_at ?? "unknown"}`,
+    const enabledAt = sanitizeSingleLine(
+      status.security.include_credentials_enabled_at ?? "unknown",
     );
-    const suffix =
-      drift > 0 ? ` (${drift} drifted)` : stale ? " (stale)" : "";
+    lines.push(`WARNING: Credentials INCLUDED since ${enabledAt}`);
+    const labels: string[] = [];
+    if (degraded) {
+      labels.push("DEGRADED");
+    }
+    labels.push("CREDS ON");
+    const extras: string[] = [];
+    if (drift > 0) {
+      extras.push(`${drift} drifted`);
+    }
+    if (stale) {
+      extras.push("stale");
+    }
+    const suffix = extras.length > 0 ? ` (${extras.join(", ")})` : "";
     return {
-      text: `$(warning) bak CREDS ON${suffix}`,
+      icon: "warning",
+      text: `bak ${labels.join(" · ")}${suffix}`,
       tooltip: lines.join("\n"),
       tone: "warning",
     };
@@ -108,10 +166,12 @@ export function formatStatusBar(
 
   lines.push("Credentials: excluded (default)");
 
-  if (status.state === "degraded" || stale) {
-    const label = stale ? "stale" : "degraded";
+  if (degraded || stale) {
+    const label =
+      degraded && stale ? "degraded (stale)" : stale ? "stale" : "degraded";
     return {
-      text: `$(warning) bak ${label}`,
+      icon: "warning",
+      text: `bak ${label}`,
       tooltip: lines.join("\n"),
       tone: "warning",
     };
@@ -119,7 +179,8 @@ export function formatStatusBar(
 
   if (status.state === "uninitialized") {
     return {
-      text: "$(shield) bak init",
+      icon: "shield",
+      text: "bak init",
       tooltip: lines.join("\n"),
       tone: "default",
     };
@@ -127,14 +188,16 @@ export function formatStatusBar(
 
   if (drift > 0) {
     return {
-      text: `$(history) bak ${drift} drifted`,
+      icon: "history",
+      text: `bak ${drift} drifted`,
       tooltip: lines.join("\n"),
       tone: "default",
     };
   }
 
   return {
-    text: "$(shield) bak clean",
+    icon: "shield",
+    text: "bak clean",
     tooltip: lines.join("\n"),
     tone: "default",
   };
@@ -144,23 +207,27 @@ export function formatStatusSummary(status: StatusData): {
   notification: string;
   report: string;
 } {
+  const enabledAt = sanitizeSingleLine(
+    status.security.include_credentials_enabled_at ?? "unknown",
+  );
   const credsText = status.security.include_credentials
-    ? `INCLUDED (since ${status.security.include_credentials_enabled_at ?? "unknown"})`
+    ? `INCLUDED (since ${enabledAt})`
     : "excluded (default)";
 
   const notification = status.security.include_credentials
     ? `bak: ${status.state} (${status.drifted_count} drifted) — WARNING: credentials INCLUDED`
     : `bak: ${status.state} (${status.drifted_count} drifted, scheduler ${status.scheduler.stale ? "stale" : status.scheduler.installed ? "ok" : "off"})`;
 
+  const agents = status.tracked_agents.map(sanitizeSingleLine);
   const reportLines = [
     `State: ${status.state}`,
-    `Tracked agents: ${status.tracked_agents.length > 0 ? status.tracked_agents.join(", ") : "none"}`,
+    `Tracked agents: ${agents.length > 0 ? agents.join(", ") : "none"}`,
     `Drifted count: ${status.drifted_count}`,
     status.last_snapshot
-      ? `Last snapshot: ${status.last_snapshot.id} | ${status.last_snapshot.created_at} | ${status.last_snapshot.reason} | ${status.last_snapshot.file_count} files | ${formatBytes(status.last_snapshot.dedup_bytes)} | contains_credentials=${status.last_snapshot.contains_credentials}`
+      ? `Last snapshot: ${sanitizeSingleLine(status.last_snapshot.id)} | ${sanitizeSingleLine(status.last_snapshot.created_at)} | ${status.last_snapshot.reason} | ${status.last_snapshot.file_count} files | ${formatBytes(status.last_snapshot.dedup_bytes)} | contains_credentials=${status.last_snapshot.contains_credentials}`
       : "Last snapshot: none",
-    `Scheduler: installed=${status.scheduler.installed} backend=${status.scheduler.backend} interval=${status.scheduler.interval_seconds ?? "n/a"}s last_run=${status.scheduler.last_run_at ?? "never"} stale=${status.scheduler.stale}`,
-    `Security: include_credentials=${credsText} store_mode=${status.security.store_mode}`,
+    `Scheduler: installed=${status.scheduler.installed} backend=${status.scheduler.backend} interval=${status.scheduler.interval_seconds ?? "n/a"}s last_run=${sanitizeSingleLine(status.scheduler.last_run_at ?? "never")} stale=${status.scheduler.stale}`,
+    `Security: include_credentials=${credsText} store_mode=${sanitizeSingleLine(status.security.store_mode)}`,
   ];
 
   return { notification, report: reportLines.join("\n") };
@@ -170,7 +237,7 @@ export function formatSnapSummary(snap: SnapData): string {
   if (!snap.created) {
     return `bak: no changes detected (${snap.skipped_count} skipped)`;
   }
-  return `bak: created snapshot ${snap.snapshot_id ?? "unknown"} (${formatBytes(snap.dedup_bytes)}, ${snap.skipped_count} skipped)`;
+  return `bak: created snapshot ${sanitizeSingleLine(snap.snapshot_id ?? "unknown")} (${formatBytes(snap.dedup_bytes)}, ${snap.skipped_count} skipped)`;
 }
 
 export function formatDiffDocument(
@@ -178,13 +245,13 @@ export function formatDiffDocument(
   warnings: readonly string[],
 ): string {
   const lines: string[] = [
-    `# bak masked diff (${diff.from ?? "empty"} -> ${diff.to})`,
+    `# bak masked diff (${sanitizeSingleLine(diff.from ?? "empty")} -> ${sanitizeSingleLine(diff.to)})`,
     `# stat_only=${diff.stat_only} max_lines=${diff.max_lines} truncated=${diff.truncated}`,
     "# Credential-flagged files are always masked as [REDACTED].",
   ];
 
   for (const warning of warnings) {
-    lines.push(`# WARNING: ${warning}`);
+    lines.push(`# WARNING: ${sanitizeSingleLine(warning)}`);
   }
   lines.push("");
 
@@ -194,10 +261,11 @@ export function formatDiffDocument(
   }
 
   for (const file of diff.files) {
-    const agent = file.agent ? ` [${file.agent}]` : "";
+    const safePath = sanitizeSingleLine(file.path);
+    const agent = file.agent ? ` [${sanitizeSingleLine(file.agent)}]` : "";
     const meta = `+${file.lines_added} -${file.lines_removed}`;
     const size = file.size_bytes !== null ? `, ${formatBytes(file.size_bytes)}` : "";
-    lines.push(`=== ${file.status.toUpperCase()}: ${file.path}${agent} (${meta}${size}) ===`);
+    lines.push(`=== ${file.status.toUpperCase()}: ${safePath}${agent} (${meta}${size}) ===`);
 
     if (file.status === "skipped_credential" || file.redacted) {
       const marker =
@@ -208,10 +276,10 @@ export function formatDiffDocument(
       lines.push(marker);
     } else if (file.binary) {
       lines.push(
-        `[binary file: ${file.size_bytes ?? "unknown"} bytes, sha256:${file.sha256_prefix ?? "unknown"}]`,
+        `[binary file: ${file.size_bytes ?? "unknown"} bytes, sha256:${sanitizeSingleLine(file.sha256_prefix ?? "unknown")}]`,
       );
     } else if (file.hunk !== null) {
-      lines.push(file.hunk);
+      lines.push(sanitizeDiffText(file.hunk));
     } else if (file.status === "unchanged") {
       lines.push("(unchanged)");
     } else {
@@ -224,9 +292,10 @@ export function formatDiffDocument(
 }
 
 export function formatSnapshotPickItem(snap: SnapshotSummary): SnapshotPickView {
+  const safeId = sanitizeSingleLine(snap.id);
   const label = snap.label
-    ? `${snap.label} (${shortSnapshotId(snap.id)})`
-    : snap.id;
+    ? `${sanitizeSingleLine(snap.label)} (${shortSnapshotId(safeId)})`
+    : safeId;
   const flags: string[] = [];
   if (snap.contains_credentials) {
     flags.push("CREDS");
@@ -236,10 +305,11 @@ export function formatSnapshotPickItem(snap: SnapshotSummary): SnapshotPickView 
   }
   const description = [
     snap.reason,
-    snap.created_at,
+    sanitizeSingleLine(snap.created_at),
     ...flags,
   ].join(" · ");
-  const detail = `${snap.file_count} files · ${formatBytes(snap.dedup_bytes)} · agents: ${snap.agents.join(", ") || "none"}`;
+  const agents = snap.agents.map(sanitizeSingleLine);
+  const detail = `${snap.file_count} files · ${formatBytes(snap.dedup_bytes)} · agents: ${agents.join(", ") || "none"}`;
   return {
     label,
     description,
@@ -259,14 +329,15 @@ export function formatRestoreConfirmModal(
   );
   const credentialOverwrites = changingFiles.filter((f) => f.is_credential);
   const actionVerb = kind === "undo" ? "Undo" : "Restore";
-  const message = `${actionVerb} ${changingFiles.length} file(s) from ${data.target_snapshot_id}? (${data.skipped_credential_count} credential file(s) skipped)`;
+  const targetId = sanitizeSingleLine(data.target_snapshot_id);
+  const message = `${actionVerb} ${changingFiles.length} file(s) from ${targetId}? (${data.skipped_credential_count} credential file(s) skipped)`;
 
   const detailLines: string[] = [
     `Files affected: ${changingFiles.length} (restore/create/delete)`,
   ];
   for (const file of changingFiles.slice(0, MAX_MODAL_FILES)) {
     const credTag = file.is_credential ? " [CREDENTIAL]" : "";
-    detailLines.push(`  - ${file.action}: ${file.path}${credTag}`);
+    detailLines.push(`  - ${file.action}: ${sanitizeSingleLine(file.path)}${credTag}`);
   }
   const remaining = changingFiles.length - MAX_MODAL_FILES;
   if (remaining > 0) {
@@ -274,7 +345,7 @@ export function formatRestoreConfirmModal(
   }
   detailLines.push(
     `Credential files skipped: ${data.skipped_credential_count}`,
-    `Token expires at: ${data.expires_at ?? "unknown"}`,
+    `Token expires at: ${sanitizeSingleLine(data.expires_at ?? "unknown")}`,
     "A mandatory pre-restore safety snapshot will be created before applying changes.",
   );
   if (credentialOverwrites.length > 0) {
@@ -283,7 +354,7 @@ export function formatRestoreConfirmModal(
     );
   }
   for (const warning of data.warnings) {
-    detailLines.push(`Warning: ${warning}`);
+    detailLines.push(`Warning: ${sanitizeMultiLine(warning)}`);
   }
 
   return {
@@ -298,17 +369,20 @@ export function formatRestoreAppliedMessage(
   kind: "restore" | "undo",
 ): string {
   const noun = kind === "undo" ? "undo" : "restore";
-  return `bak: ${noun} applied (${data.restored_count} restored, ${data.skipped_credential_count} credential file(s) skipped). Safety snapshot: ${data.safety_snapshot_id ?? "unknown"}`;
+  return `bak: ${noun} applied (${data.restored_count} restored, ${data.skipped_credential_count} credential file(s) skipped). Safety snapshot: ${sanitizeSingleLine(data.safety_snapshot_id ?? "unknown")}`;
 }
 
 export function formatDoctorReport(
   doctor: DoctorData,
   warnings: readonly string[],
 ): string {
+  const enabledAt = sanitizeSingleLine(
+    doctor.include_credentials_enabled_at ?? "unknown",
+  );
   const lines: string[] = [
     `Doctor healthy: ${doctor.healthy}`,
     `Legacy v1 config detected (read-only, untouched): ${doctor.v1_detected_read_only}`,
-    `Credentials: ${doctor.include_credentials ? `INCLUDED (since ${doctor.include_credentials_enabled_at ?? "unknown"})` : "excluded (default)"}`,
+    `Credentials: ${doctor.include_credentials ? `INCLUDED (since ${enabledAt})` : "excluded (default)"}`,
     `Omarchy exclusions: detected=${doctor.omarchy_exclusions.detected} skipped_symlinks=${doctor.omarchy_exclusions.skipped_symlink_count} account_store_excluded=${doctor.omarchy_exclusions.account_store_excluded}`,
     `Broken symlinks: ${doctor.broken_symlinks.length}`,
     "",
@@ -316,21 +390,26 @@ export function formatDoctorReport(
   ];
 
   for (const check of doctor.checks) {
-    const hint = check.hint ? ` (hint: ${check.hint})` : "";
-    lines.push(`  [${check.status.toUpperCase()}] ${check.id}: ${check.message}${hint}`);
+    const hint = check.hint ? ` (hint: ${sanitizeSingleLine(check.hint)})` : "";
+    lines.push(
+      `  [${check.status.toUpperCase()}] ${sanitizeSingleLine(check.id)}: ${sanitizeSingleLine(check.message)}${hint}`,
+    );
   }
 
   if (doctor.broken_symlinks.length > 0) {
     lines.push("", "Broken symlinks:");
     for (const link of doctor.broken_symlinks) {
-      lines.push(`  - ${link.path} [${link.agent ?? "unknown"}]: ${link.reason}`);
+      const agent = sanitizeSingleLine(link.agent ?? "unknown");
+      lines.push(
+        `  - ${sanitizeSingleLine(link.path)} [${agent}]: ${sanitizeSingleLine(link.reason)}`,
+      );
     }
   }
 
   if (warnings.length > 0) {
     lines.push("", "Warnings:");
     for (const warning of warnings) {
-      lines.push(`  - ${warning}`);
+      lines.push(`  - ${sanitizeSingleLine(warning)}`);
     }
   }
 
@@ -341,16 +420,30 @@ export function formatDoctorQuickPickItems(
   doctor: DoctorData,
 ): DoctorPickView[] {
   const items: DoctorPickView[] = doctor.checks.map((check) => ({
-    label: `${check.status === "pass" ? "$(check)" : check.status === "warn" ? "$(warning)" : check.status === "fail" ? "$(error)" : "$(circle-slash)"} ${check.id}`,
+    icon:
+      check.status === "pass"
+        ? "check"
+        : check.status === "warn"
+          ? "warning"
+          : check.status === "fail"
+            ? "error"
+            : "skip",
+    label: sanitizeSingleLine(check.id),
     description: check.status.toUpperCase(),
-    detail: check.hint ? `${check.message} — ${check.hint}` : check.message,
+    detail: sanitizeSingleLine(
+      check.hint ? `${check.message} — ${check.hint}` : check.message,
+    ),
   }));
 
   if (doctor.include_credentials) {
+    const enabledAt = sanitizeSingleLine(
+      doctor.include_credentials_enabled_at ?? "unknown",
+    );
     items.unshift({
-      label: "$(warning) include_credentials",
+      icon: "warning",
+      label: "include_credentials",
       description: "ENABLED",
-      detail: `Credential capture enabled since ${doctor.include_credentials_enabled_at ?? "unknown"}.`,
+      detail: `Credential capture enabled since ${enabledAt}.`,
     });
   }
 
@@ -386,6 +479,6 @@ export function formatToggleCredentialsModal(
 }
 
 export function formatCliError(error: BakCliError): string {
-  const hint = error.hint ? ` Hint: ${error.hint}` : "";
-  return `bak [${error.code}]: ${error.message}.${hint}`;
+  const hint = error.hint ? ` Hint: ${sanitizeSingleLine(error.hint)}` : "";
+  return `bak [${sanitizeSingleLine(error.code)}]: ${sanitizeSingleLine(error.message)}.${hint}`;
 }

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  formatCliError,
   formatDiffDocument,
   formatDoctorQuickPickItems,
   formatDoctorReport,
@@ -13,6 +14,8 @@ import {
   formatStatusBar,
   formatStatusSummary,
   formatToggleCredentialsModal,
+  sanitizeMultiLine,
+  sanitizeSingleLine,
 } from "../src/format";
 import {
   BakCliError,
@@ -65,8 +68,42 @@ describe("format helpers", () => {
       },
     });
     assert.equal(credsOnBar.tone, "warning");
-    assert.match(credsOnBar.text, /\$\(warning\).*CREDS ON/);
+    assert.equal(credsOnBar.icon, "warning");
+    assert.equal(credsOnBar.text, "bak CREDS ON (3 drifted)");
+    assert.equal(credsOnBar.text.includes("$("), false);
     assert.match(credsOnBar.tooltip, /2026-12-25T04:00:00Z/);
+
+    const degradedCredsBar = formatStatusBar({
+      ...drifted,
+      state: "degraded",
+      drifted_count: 2,
+      scheduler: { ...drifted.scheduler, stale: true },
+      security: {
+        include_credentials: true,
+        include_credentials_enabled_at: "2026-12-25T04:00:00Z",
+        store_mode: "0700",
+      },
+    });
+    assert.equal(degradedCredsBar.tone, "warning");
+    assert.equal(degradedCredsBar.text, "bak DEGRADED · CREDS ON (2 drifted, stale)");
+
+    const degradedStaleBar = formatStatusBar({
+      ...drifted,
+      state: "degraded",
+      scheduler: { ...drifted.scheduler, stale: true },
+    });
+    assert.equal(degradedStaleBar.tone, "warning");
+    assert.equal(degradedStaleBar.text, "bak degraded (stale)");
+
+    const initBar = formatStatusBar({
+      ...drifted,
+      state: "uninitialized",
+      drifted_count: 0,
+      last_snapshot: null,
+      scheduler: { ...drifted.scheduler, installed: false, backend: "none", interval_seconds: null, last_run_at: null },
+    });
+    assert.equal(initBar.icon, "shield");
+    assert.equal(initBar.text, "bak init");
 
     const missingBar = formatStatusBar(
       null,
@@ -221,7 +258,8 @@ describe("format helpers", () => {
       include_credentials: true,
       include_credentials_enabled_at: "2026-12-25T04:00:00Z",
     });
-    assert.equal(items[0]?.label, "$(warning) include_credentials");
+    assert.equal(items[0]?.icon, "warning");
+    assert.equal(items[0]?.label, "include_credentials");
 
     const enableModal = formatToggleCredentialsModal(false);
     assert.match(enableModal.detail, /Local scope:/);
@@ -230,5 +268,88 @@ describe("format helpers", () => {
 
     const disableModal = formatToggleCredentialsModal(true);
     assert.match(disableModal.confirmLabel, /Disable/);
+  });
+
+  it("sanitizes newlines, control characters, and codicon injection in CLI strings", () => {
+    assert.equal(
+      sanitizeSingleLine("  $(trash) line1\r\nline2\u001b[31m\t$(warning)  "),
+      "$ (trash) line1 line2 [31m $ (warning)",
+    );
+    assert.equal(
+      sanitizeMultiLine("ok\r\nline2\u001b[31m\t$(error)"),
+      "ok\nline2[31m\t$ (error)",
+    );
+
+    const list = parseListEnvelope(loadJson("list.json")).data;
+    const item = formatSnapshotPickItem({
+      ...list.snapshots[1]!,
+      label: "$(trash) spoof\nnewline\u0007",
+      agents: ["claude\n$(sync~spin)"],
+    });
+    assert.equal(item.label.includes("$("), false);
+    assert.equal(item.label.includes("\n"), false);
+    assert.equal(item.label.includes("\u0007"), false);
+    assert.equal(item.detail.includes("$("), false);
+    assert.equal(item.detail.includes("\n"), false);
+
+    const preview = parseRestoreEnvelope(
+      loadJson("restore-preview.json"),
+      "restore",
+    ).data;
+    const modal = formatRestoreConfirmModal(
+      {
+        ...preview,
+        files: [
+          {
+            path: ".claude/$(trash)\nfake.json",
+            action: "restore",
+            is_credential: false,
+          },
+        ],
+        warnings: ["$(warning) evil\u001b[31m\r\nnext"],
+      },
+      "restore",
+    );
+    assert.equal(modal.detail.includes("$("), false);
+    assert.equal(modal.detail.includes("\u001b"), false);
+    assert.equal(modal.detail.includes("fake.json"), true);
+
+    const diffEnv = parseDiffEnvelope(loadJson("diff.json"));
+    const diffDoc = formatDiffDocument(
+      {
+        ...diffEnv.data,
+        files: [
+          {
+            path: "a\nb\u001b.txt",
+            agent: "claude",
+            status: "modified",
+            binary: false,
+            redacted: false,
+            size_bytes: 10,
+            sha256_prefix: "deadbeef",
+            hunk: "+echo $(date)\u001b[31m\r\n+ok",
+            lines_added: 2,
+            lines_removed: 0,
+          },
+        ],
+      },
+      ["$(warning) warn\nline"],
+    );
+    assert.match(diffDoc, /# WARNING: \$ \(warning\) warn line/);
+    assert.equal(diffDoc.includes("\u001b"), false);
+    assert.equal(diffDoc.includes("\r"), false);
+    assert.equal(diffDoc.includes("+echo $(date)[31m\n+ok"), true);
+
+    const errMsg = formatCliError(
+      new BakCliError({
+        code: "IO_ERROR",
+        message: "boom\n$(trash)",
+        retryable: false,
+        hint: "check\r\n$(error)",
+        exitCode: 1,
+      }),
+    );
+    assert.equal(errMsg.includes("$("), false);
+    assert.equal(errMsg.includes("\n"), false);
   });
 });
