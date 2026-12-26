@@ -1,25 +1,71 @@
-name: Publish VS Code Marketplace
+name: Publish Extension
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_openvsx:
+        description: "Publish to Open VSX via OIDC (enable only after EclipseFdn/open-vsx.org#17928 clears)"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: publish-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   publish-vscode-marketplace:
-    name: Publish (OIDC Trusted Publishing)
+    name: Publish to VS Code Marketplace (OIDC)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    # Optional deployment gate (uncomment ONLY after BOTH steps are done):
+    #   1. Create the `vscode-marketplace` environment in GitHub repo settings
+    #      (with required reviewers if desired).
+    #   2. Update the VS Code Marketplace Trusted Publishing policy to specify
+    #      that environment — adding `environment:` changes the OIDC `sub` claim
+    #      from `ref:...` to `environment:vscode-marketplace`.
+    # environment: vscode-marketplace
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Verify tag matches package.json version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          pkg_version="$(node -p "require('./package.json').version")"
+          if [ -z "$pkg_version" ]; then
+            echo "::error::package.json version is empty"
+            exit 1
+          fi
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "Skipping tag-vs-package.json check for non-tag ref (${REF_TYPE}: ${REF_NAME}); package.json version is ${pkg_version}."
+            exit 0
+          fi
+          case "$REF_NAME" in
+            v*) tag_version="${REF_NAME#v}" ;;
+            *)
+              echo "::error::release tag '${REF_NAME}' must start with 'v'"
+              exit 1
+              ;;
+          esac
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "::error::tag version (${tag_version}) does not match package.json version (${pkg_version})"
+            exit 1
+          fi
+          echo "Verified tag ${REF_NAME} matches package.json version ${pkg_version}."
 
       - name: Setup Node.js 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -33,8 +79,128 @@ jobs:
       - name: Typecheck and run tests
         run: npm run check
 
+      # Tradeoff: keep the repo's 59-line package-lock.json minimal instead of
+      # pulling @vscode/vsce's 26 direct deps (including @azure/identity,
+      # @napi-rs/keyring, and @secretlint/*) into ci.yml and Dependabot churn.
+      # Downloading once and verifying the top-level tarball SHA-512 avoids
+      # repeated `npx --yes` invocations; transitive deps of vsce are still
+      # resolved at publish time unless moved to a dedicated lockfile.
+      - name: Install @vscode/vsce (integrity-checked tarball)
+        env:
+          VSCE_VERSION: "4.1.1"
+          VSCE_INTEGRITY: "sha512-JYw4KtAmePIik4F+sGZo8GAfX6IApSQTBhXb28ivfmbzUoojfJHL9mupjV0E/cckzSdrxdu4jUCj8tKDddV5kQ=="
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/vsce-${VSCE_VERSION}.tgz"
+          install_dir="${RUNNER_TEMP}/vsce"
+          curl -fsSL "https://registry.npmjs.org/@vscode/vsce/-/vsce-${VSCE_VERSION}.tgz" -o "$tarball"
+          TARBALL="$tarball" EXPECTED_INTEGRITY="$VSCE_INTEGRITY" node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.env.TARBALL)).digest("base64");
+            if (actual !== process.env.EXPECTED_INTEGRITY) {
+              console.error(`integrity mismatch: expected ${process.env.EXPECTED_INTEGRITY}, got ${actual}`);
+              process.exit(1);
+            }
+          '
+          mkdir -p "$install_dir"
+          npm install --prefix "$install_dir" --no-save --no-audit --no-fund "$tarball"
+
       - name: Package VSIX
-        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "${RUNNER_TEMP}/bak-vscode.vsix"
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/vsce/node_modules/.bin/vsce" package --no-dependencies --out "${RUNNER_TEMP}/bak-vscode.vsix"
 
       - name: Publish to VS Code Marketplace via OIDC
-        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "${RUNNER_TEMP}/bak-vscode.vsix"
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/vsce/node_modules/.bin/vsce" publish --oidc --packagePath "${RUNNER_TEMP}/bak-vscode.vsix"
+
+  # Gated until Open VSX namespace claim EclipseFdn/open-vsx.org#17928 clears.
+  # To enable for future tag pushes, set repository variable ENABLE_OPEN_VSX_PUBLISH=true
+  # and configure a Trusted Publisher on open-vsx.org (zero OVSX_PAT secret needed).
+  publish-open-vsx:
+    name: Publish to Open VSX (OIDC)
+    if: vars.ENABLE_OPEN_VSX_PUBLISH == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish_openvsx)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    # Optional deployment gate (uncomment ONLY if the Open VSX Trusted Publisher
+    # policy specifies the `open-vsx` GitHub environment, because `environment:`
+    # changes the OIDC `sub` claim).
+    # environment: open-vsx
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches package.json version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          pkg_version="$(node -p "require('./package.json').version")"
+          if [ -z "$pkg_version" ]; then
+            echo "::error::package.json version is empty"
+            exit 1
+          fi
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "Skipping tag-vs-package.json check for non-tag ref (${REF_TYPE}: ${REF_NAME}); package.json version is ${pkg_version}."
+            exit 0
+          fi
+          case "$REF_NAME" in
+            v*) tag_version="${REF_NAME#v}" ;;
+            *)
+              echo "::error::release tag '${REF_NAME}' must start with 'v'"
+              exit 1
+              ;;
+          esac
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "::error::tag version (${tag_version}) does not match package.json version (${pkg_version})"
+            exit 1
+          fi
+          echo "Verified tag ${REF_NAME} matches package.json version ${pkg_version}."
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and run tests
+        run: npm run check
+
+      # Same top-level tarball integrity tradeoff as @vscode/vsce above: keeps
+      # package-lock.json minimal while verifying ovsx's published tarball SHA-512.
+      - name: Install ovsx (integrity-checked tarball)
+        env:
+          OVSX_VERSION: "1.5.0"
+          OVSX_INTEGRITY: "sha512-ohEnUIrsZEGpbGs3yCIKo8ltMDOLZNy+P8SOV+g4IZzpBFojm1xA3X/TMnNb/sYULOLXFraYSTY2nflat0fgmQ=="
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/ovsx-${OVSX_VERSION}.tgz"
+          install_dir="${RUNNER_TEMP}/ovsx"
+          curl -fsSL "https://registry.npmjs.org/ovsx/-/ovsx-${OVSX_VERSION}.tgz" -o "$tarball"
+          TARBALL="$tarball" EXPECTED_INTEGRITY="$OVSX_INTEGRITY" node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const actual = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(process.env.TARBALL)).digest("base64");
+            if (actual !== process.env.EXPECTED_INTEGRITY) {
+              console.error(`integrity mismatch: expected ${process.env.EXPECTED_INTEGRITY}, got ${actual}`);
+              process.exit(1);
+            }
+          '
+          mkdir -p "$install_dir"
+          npm install --prefix "$install_dir" --no-save --no-audit --no-fund "$tarball"
+
+      - name: Publish to Open VSX via OIDC
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ovsx/node_modules/.bin/ovsx" publish --trusted-publishing --no-dependencies
