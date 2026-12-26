@@ -5,6 +5,7 @@ useDefault = true
 
 [[allowlists]]
 description = "Synthetic wire/v1 confirmation token fixture in test suite"
+condition = "AND"
 paths = ['''^test/(wire-v1\.test\.ts|fixtures/restore-preview\.json)$''']
 regexTarget = "secret"
 regexes = ['''^ctok_e5f6a7b8c9d01234$''']

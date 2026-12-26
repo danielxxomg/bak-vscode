@@ -49,11 +49,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
       - name: Install zizmor (pinned checksum-verified binary)
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
@@ -91,14 +86,14 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/gitleaks.tgz" -C "${RUNNER_TEMP}" gitleaks
           "${RUNNER_TEMP}/gitleaks" git --redact --exit-code 1
 
-      - name: Check TypeScript duplication (jscpd 5.4.4, SRI-verified)
+      - name: Check TypeScript duplication (jscpd-linux-x64-gnu 5.4.4, SRI-verified)
         env:
           JSCPD_VERSION: "5.4.4"
-          JSCPD_SRI: "sha512-Y4zM3S7/pDoWGT2mxxhy03VAKXvfRtpPZWh8LZdBRmGvd5Vg6NqwRIml9EvrJbcrRR8DrQ3uZe0JqEaRa3JLPw=="
+          JSCPD_SRI: "sha512-xmjIL0RKYi4h0qcQ/A1naEsrQrdbZr1J1koUot9yPYi/HhHcq9P/mON/AmUV+vAS/AwYiLPR5p1PbpE6mHj1Ww=="
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 \
-            "https://registry.npmjs.org/jscpd/-/jscpd-${JSCPD_VERSION}.tgz" \
+            "https://registry.npmjs.org/jscpd-linux-x64-gnu/-/jscpd-linux-x64-gnu-${JSCPD_VERSION}.tgz" \
             -o "${RUNNER_TEMP}/jscpd.tgz"
           python3 - "${RUNNER_TEMP}/jscpd.tgz" "${JSCPD_SRI}" <<'PY'
           import base64, hashlib, sys
@@ -108,7 +103,8 @@ jobs:
           PY
           mkdir -p "${RUNNER_TEMP}/jscpd"
           tar -xzf "${RUNNER_TEMP}/jscpd.tgz" -C "${RUNNER_TEMP}/jscpd"
-          node "${RUNNER_TEMP}/jscpd/package/run-jscpd.js" \
+          chmod +x "${RUNNER_TEMP}/jscpd/package/bin/jscpd"
+          "${RUNNER_TEMP}/jscpd/package/bin/jscpd" \
             --format typescript \
             --min-lines 8 \
             --min-tokens 50 \
