@@ -13,9 +13,9 @@ Works in VS Code, Cursor, Windsurf, VSCodium, and Trae via a single `.vsix` pack
 ### Feature Walkthrough
 
 1. **Masked virtual diff tab (`bak-diff:latest.diff`):** Opens unified diffs in memory with zero temp files on disk and forces `[REDACTED: credential file]` on credential-flagged entries — `--show-secrets` is never passed.
-2. **Paginated snapshot picker (`bak: Show Masked Diff` / `bak: Restore Snapshot...`):** Compare `Latest snapshot -> live` or pick any historical snapshot via `next_cursor` (`Load older snapshots...`). If `bak list` fails, `bak: Show Masked Diff` falls back to the latest masked diff.
+2. **Paginated snapshot picker (`bak: Show Masked Diff` / `bak: Restore Snapshot...`):** Compare `Latest snapshot -> live` or pick any historical snapshot via `next_cursor` (`Load older snapshots...`). If `bak list` fails before any snapshots have loaded, `bak: Show Masked Diff` falls back to the latest masked diff; later-page failures keep the already-loaded snapshots selectable.
 3. **Two-phase restore & undo:** Runs `--dry-run`, displays affected files and skipped credential count in a modal dialog, and applies only with the minted `confirm_token` (capturing a `pre-restore` safety snapshot first). A controller lock prevents overlapping restore/undo operations.
-4. **Status bar & tooltip health:** Surfaces drift, stale scheduler, degraded state, and credential capture mode (`excluded (default)` vs amber `CREDS ON` warning). Note: when credentials are off in degraded state, the live status bar reads `bak degraded` (the tooltip always displays `Credentials: excluded (default)`).
+4. **Status bar & tooltip health:** Surfaces drift, stale scheduler, degraded state, and credential capture mode (`excluded (default)` vs amber `CREDS ON` warning). Note: when credentials are off in degraded state, the live status bar reads `bak degraded` (or `bak degraded (stale)` when the scheduler is stale), and the tooltip always displays `Credentials: excluded (default)`.
 
 ## Install the Extension
 
