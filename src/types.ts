@@ -319,6 +319,34 @@ function asRecord(value: unknown, label: string): JsonRecord {
   return value as JsonRecord;
 }
 
+function parseRecord(
+  value: unknown,
+  expected: readonly string[],
+  label: string,
+): JsonRecord {
+  const record = asRecord(value, label);
+  assertExactKeys(record, expected, label);
+  return record;
+}
+
+function asArrayOf<T>(
+  value: unknown,
+  label: string,
+  parseItem: (item: unknown, itemLabel: string) => T,
+  options?: { nonEmpty?: boolean; maxLength?: number },
+): T[] {
+  if (!Array.isArray(value)) {
+    fail(`${label} must be an array`);
+  }
+  if (options?.nonEmpty && value.length === 0) {
+    fail(`${label} must be a non-empty array`);
+  }
+  if (options?.maxLength !== undefined && value.length > options.maxLength) {
+    fail(`${label} exceeds maximum bound of ${options.maxLength}`);
+  }
+  return value.map((item, idx) => parseItem(item, `${label}[${idx}]`));
+}
+
 function assertExactKeys(
   record: JsonRecord,
   expected: readonly string[],
@@ -382,6 +410,13 @@ function asNonNegativeInt(value: unknown, label: string): number {
     fail(`${label} must be a non-negative integer`);
   }
   return value;
+}
+
+function asNullableNonNegativeInt(value: unknown, label: string): number | null {
+  if (value === null) {
+    return null;
+  }
+  return asNonNegativeInt(value, label);
 }
 
 function asBoundedInt(
@@ -450,12 +485,58 @@ function parseCredentialEnabledAt(
   return enabledAt;
 }
 
+function parseCredentialPair(
+  record: JsonRecord,
+  labelPrefix: string,
+): { include_credentials: boolean; include_credentials_enabled_at: string | null } {
+  const includeCredentials = asBoolean(
+    record["include_credentials"],
+    `${labelPrefix}.include_credentials`,
+  );
+  const includeCredentialsEnabledAt = parseCredentialEnabledAt(
+    includeCredentials,
+    record["include_credentials_enabled_at"],
+    `${labelPrefix}.include_credentials_enabled_at`,
+  );
+  return {
+    include_credentials: includeCredentials,
+    include_credentials_enabled_at: includeCredentialsEnabledAt,
+  };
+}
+
+function parseSnapshotBaseFields(
+  record: JsonRecord,
+  label: string,
+): LastSnapshot {
+  return {
+    id: asPatternString(record["id"], SNAPSHOT_ID_RE, `${label}.id`),
+    created_at: asPatternString(
+      record["created_at"],
+      UTC_TIMESTAMP_RE,
+      `${label}.created_at`,
+    ),
+    reason: asEnum(record["reason"], SNAPSHOT_REASONS, `${label}.reason`),
+    file_count: asNonNegativeInt(record["file_count"], `${label}.file_count`),
+    dedup_bytes: asNonNegativeInt(
+      record["dedup_bytes"],
+      `${label}.dedup_bytes`,
+    ),
+    contains_credentials: asBoolean(
+      record["contains_credentials"],
+      `${label}.contains_credentials`,
+    ),
+  };
+}
+
 /**
  * Validates a standalone `error.schema.json` object.
  */
 export function parseBakError(raw: unknown, label = "error"): BakError {
-  const record = asRecord(raw, label);
-  assertExactKeys(record, ["code", "message", "retryable", "hint"], label);
+  const record = parseRecord(
+    raw,
+    ["code", "message", "retryable", "hint"],
+    label,
+  );
   return {
     code: asEnum(record["code"], BAK_ERROR_CODES, `${label}.code`),
     message: asNonEmptyString(record["message"], `${label}.message`),
@@ -472,9 +553,8 @@ export function parseEnvelope(
 ):
   | BakSuccessEnvelope<BakCommand, JsonRecord>
   | BakErrorEnvelope {
-  const record = asRecord(raw, "envelope");
-  assertExactKeys(
-    record,
+  const record = parseRecord(
+    raw,
     ["schema_version", "ok", "command", "data", "warnings", "error"],
     "envelope",
   );
@@ -535,9 +615,8 @@ export function parseStatusEnvelope(
   raw: unknown,
 ): BakSuccessEnvelope<"status", StatusData> {
   const env = parseSuccessFor(raw, ["status"]);
-  const d = env.data;
-  assertExactKeys(
-    d,
+  const d = parseRecord(
+    env.data,
     [
       "state",
       "tracked_agents",
@@ -549,51 +628,27 @@ export function parseStatusEnvelope(
     "data",
   );
 
-  let lastSnapshot: LastSnapshot | null = null;
-  if (d["last_snapshot"] !== null) {
-    const ls = asRecord(d["last_snapshot"], "data.last_snapshot");
-    assertExactKeys(
-      ls,
-      [
-        "id",
-        "created_at",
-        "reason",
-        "file_count",
-        "dedup_bytes",
-        "contains_credentials",
-      ],
-      "data.last_snapshot",
-    );
-    lastSnapshot = {
-      id: asPatternString(ls["id"], SNAPSHOT_ID_RE, "data.last_snapshot.id"),
-      created_at: asPatternString(
-        ls["created_at"],
-        UTC_TIMESTAMP_RE,
-        "data.last_snapshot.created_at",
-      ),
-      reason: asEnum(
-        ls["reason"],
-        SNAPSHOT_REASONS,
-        "data.last_snapshot.reason",
-      ),
-      file_count: asNonNegativeInt(
-        ls["file_count"],
-        "data.last_snapshot.file_count",
-      ),
-      dedup_bytes: asNonNegativeInt(
-        ls["dedup_bytes"],
-        "data.last_snapshot.dedup_bytes",
-      ),
-      contains_credentials: asBoolean(
-        ls["contains_credentials"],
-        "data.last_snapshot.contains_credentials",
-      ),
-    };
-  }
+  const lastSnapshot =
+    d["last_snapshot"] === null
+      ? null
+      : parseSnapshotBaseFields(
+          parseRecord(
+            d["last_snapshot"],
+            [
+              "id",
+              "created_at",
+              "reason",
+              "file_count",
+              "dedup_bytes",
+              "contains_credentials",
+            ],
+            "data.last_snapshot",
+          ),
+          "data.last_snapshot",
+        );
 
-  const sched = asRecord(d["scheduler"], "data.scheduler");
-  assertExactKeys(
-    sched,
+  const sched = parseRecord(
+    d["scheduler"],
     ["installed", "backend", "interval_seconds", "last_run_at", "stale"],
     "data.scheduler",
   );
@@ -608,21 +663,12 @@ export function parseStatusEnvelope(
           "data.scheduler.interval_seconds",
         );
 
-  const sec = asRecord(d["security"], "data.security");
-  assertExactKeys(
-    sec,
+  const sec = parseRecord(
+    d["security"],
     ["include_credentials", "include_credentials_enabled_at", "store_mode"],
     "data.security",
   );
-  const includeCredentials = asBoolean(
-    sec["include_credentials"],
-    "data.security.include_credentials",
-  );
-  const includeCredentialsEnabledAt = parseCredentialEnabledAt(
-    includeCredentials,
-    sec["include_credentials_enabled_at"],
-    "data.security.include_credentials_enabled_at",
-  );
+  const creds = parseCredentialPair(sec, "data.security");
 
   return {
     ...env,
@@ -651,8 +697,7 @@ export function parseStatusEnvelope(
         stale: asBoolean(sched["stale"], "data.scheduler.stale"),
       },
       security: {
-        include_credentials: includeCredentials,
-        include_credentials_enabled_at: includeCredentialsEnabledAt,
+        ...creds,
         store_mode: asPatternString(
           sec["store_mode"],
           STORE_MODE_RE,
@@ -670,9 +715,8 @@ export function parseSnapEnvelope(
   raw: unknown,
 ): BakSuccessEnvelope<"snap", SnapData> {
   const env = parseSuccessFor(raw, ["snap"]);
-  const d = env.data;
-  assertExactKeys(
-    d,
+  const d = parseRecord(
+    env.data,
     [
       "created",
       "reason",
@@ -715,79 +759,42 @@ export function parseListEnvelope(
   raw: unknown,
 ): BakSuccessEnvelope<"list", ListData> {
   const env = parseSuccessFor(raw, ["list"]);
-  const d = env.data;
-  assertExactKeys(d, ["limit", "next_cursor", "snapshots"], "data");
-  if (!Array.isArray(d["snapshots"])) {
-    fail("data.snapshots must be an array");
-  }
-  if (d["snapshots"].length > 200) {
-    fail("data.snapshots exceeds maximum bound of 200");
-  }
-  const snapshots: SnapshotSummary[] = d["snapshots"].map((item, idx) => {
-    const s = asRecord(item, `data.snapshots[${idx}]`);
-    assertExactKeys(
-      s,
-      [
-        "id",
-        "created_at",
-        "reason",
-        "label",
-        "agents",
-        "file_count",
-        "dedup_bytes",
-        "contains_credentials",
-        "contains_rotating_auth",
-      ],
-      `data.snapshots[${idx}]`,
-    );
-    const labelRaw = s["label"];
-    let label: string | null = null;
-    if (labelRaw !== null) {
-      label = asNonEmptyString(labelRaw, `data.snapshots[${idx}].label`);
-      if (label.length > 128) {
-        fail(`data.snapshots[${idx}].label exceeds 128 characters`);
+  const d = parseRecord(env.data, ["limit", "next_cursor", "snapshots"], "data");
+  const snapshots = asArrayOf<SnapshotSummary>(
+    d["snapshots"],
+    "data.snapshots",
+    (item, itemLabel) => {
+      const s = parseRecord(
+        item,
+        [
+          "id",
+          "created_at",
+          "reason",
+          "label",
+          "agents",
+          "file_count",
+          "dedup_bytes",
+          "contains_credentials",
+          "contains_rotating_auth",
+        ],
+        itemLabel,
+      );
+      const label = asNullableNonEmptyString(s["label"], `${itemLabel}.label`);
+      if (label !== null && label.length > 128) {
+        fail(`${itemLabel}.label exceeds 128 characters`);
       }
-    }
-    return {
-      id: asPatternString(
-        s["id"],
-        SNAPSHOT_ID_RE,
-        `data.snapshots[${idx}].id`,
-      ),
-      created_at: asPatternString(
-        s["created_at"],
-        UTC_TIMESTAMP_RE,
-        `data.snapshots[${idx}].created_at`,
-      ),
-      reason: asEnum(
-        s["reason"],
-        SNAPSHOT_REASONS,
-        `data.snapshots[${idx}].reason`,
-      ),
-      label,
-      agents: asStringArray(
-        s["agents"],
-        `data.snapshots[${idx}].agents`,
-        true,
-      ),
-      file_count: asNonNegativeInt(
-        s["file_count"],
-        `data.snapshots[${idx}].file_count`,
-      ),
-      dedup_bytes: asNonNegativeInt(
-        s["dedup_bytes"],
-        `data.snapshots[${idx}].dedup_bytes`,
-      ),
-      contains_credentials: asBoolean(
-        s["contains_credentials"],
-        `data.snapshots[${idx}].contains_credentials`,
-      ),
-      contains_rotating_auth: asBoolean(
-        s["contains_rotating_auth"],
-        `data.snapshots[${idx}].contains_rotating_auth`,
-      ),
-    };
-  });
+      return {
+        ...parseSnapshotBaseFields(s, itemLabel),
+        label,
+        agents: asStringArray(s["agents"], `${itemLabel}.agents`, true),
+        contains_rotating_auth: asBoolean(
+          s["contains_rotating_auth"],
+          `${itemLabel}.contains_rotating_auth`,
+        ),
+      };
+    },
+    { maxLength: 200 },
+  );
 
   return {
     ...env,
@@ -809,19 +816,14 @@ export function parseDiffEnvelope(
   raw: unknown,
 ): BakSuccessEnvelope<"diff", DiffData> {
   const env = parseSuccessFor(raw, ["diff"]);
-  const d = env.data;
-  assertExactKeys(
-    d,
+  const d = parseRecord(
+    env.data,
     ["from", "to", "stat_only", "max_lines", "truncated", "files"],
     "data",
   );
-  if (!Array.isArray(d["files"])) {
-    fail("data.files must be an array");
-  }
-  const files: FileDiff[] = d["files"].map((item, idx) => {
-    const f = asRecord(item, `data.files[${idx}]`);
-    assertExactKeys(
-      f,
+  const files = asArrayOf<FileDiff>(d["files"], "data.files", (item, itemLabel) => {
+    const f = parseRecord(
+      item,
       [
         "path",
         "agent",
@@ -834,60 +836,48 @@ export function parseDiffEnvelope(
         "lines_added",
         "lines_removed",
       ],
-      `data.files[${idx}]`,
+      itemLabel,
     );
-    const status = asEnum(
-      f["status"],
-      DIFF_STATUSES,
-      `data.files[${idx}].status`,
-    );
-    const redacted = asBoolean(f["redacted"], `data.files[${idx}].redacted`);
+    const status = asEnum(f["status"], DIFF_STATUSES, `${itemLabel}.status`);
+    const redacted = asBoolean(f["redacted"], `${itemLabel}.redacted`);
     const hunkRaw = f["hunk"];
     if (hunkRaw !== null && typeof hunkRaw !== "string") {
-      fail(`data.files[${idx}].hunk must be a string or null`);
+      fail(`${itemLabel}.hunk must be a string or null`);
     }
     const hunk = hunkRaw;
 
     if (status === "skipped_credential" || redacted) {
       if (!redacted) {
-        fail(
-          `data.files[${idx}].redacted must be true when status is skipped_credential`,
-        );
+        fail(`${itemLabel}.redacted must be true when status is skipped_credential`);
       }
       if (
         hunk !== null &&
         !(REDACTED_MARKERS as readonly string[]).includes(hunk)
       ) {
-        fail(`data.files[${idx}].hunk leaked unredacted credential content`);
+        fail(`${itemLabel}.hunk leaked unredacted credential content`);
       }
     }
 
-    const sizeRaw = f["size_bytes"];
-    const sizeBytes =
-      sizeRaw === null
-        ? null
-        : asNonNegativeInt(sizeRaw, `data.files[${idx}].size_bytes`);
-
     return {
-      path: asNonEmptyString(f["path"], `data.files[${idx}].path`),
-      agent: asNullableNonEmptyString(f["agent"], `data.files[${idx}].agent`),
+      path: asNonEmptyString(f["path"], `${itemLabel}.path`),
+      agent: asNullableNonEmptyString(f["agent"], `${itemLabel}.agent`),
       status,
-      binary: asBoolean(f["binary"], `data.files[${idx}].binary`),
+      binary: asBoolean(f["binary"], `${itemLabel}.binary`),
       redacted,
-      size_bytes: sizeBytes,
+      size_bytes: asNullableNonNegativeInt(
+        f["size_bytes"],
+        `${itemLabel}.size_bytes`,
+      ),
       sha256_prefix: asNullablePatternString(
         f["sha256_prefix"],
         SHA256_PREFIX_RE,
-        `data.files[${idx}].sha256_prefix`,
+        `${itemLabel}.sha256_prefix`,
       ),
       hunk,
-      lines_added: asNonNegativeInt(
-        f["lines_added"],
-        `data.files[${idx}].lines_added`,
-      ),
+      lines_added: asNonNegativeInt(f["lines_added"], `${itemLabel}.lines_added`),
       lines_removed: asNonNegativeInt(
         f["lines_removed"],
-        `data.files[${idx}].lines_removed`,
+        `${itemLabel}.lines_removed`,
       ),
     };
   });
@@ -913,9 +903,8 @@ export function parseRestoreEnvelope(
   expectedCommand: "restore" | "undo" = "restore",
 ): BakSuccessEnvelope<"restore" | "undo", RestoreData> {
   const env = parseSuccessFor(raw, [expectedCommand]);
-  const d = env.data;
-  assertExactKeys(
-    d,
+  const d = parseRecord(
+    env.data,
     [
       "phase",
       "target_snapshot_id",
@@ -975,21 +964,21 @@ export function parseRestoreEnvelope(
     }
   }
 
-  if (!Array.isArray(d["files"])) {
-    fail("data.files must be an array");
-  }
-  const files: RestoreFile[] = d["files"].map((item, idx) => {
-    const f = asRecord(item, `data.files[${idx}]`);
-    assertExactKeys(f, ["path", "action", "is_credential"], `data.files[${idx}]`);
-    return {
-      path: asNonEmptyString(f["path"], `data.files[${idx}].path`),
-      action: asEnum(f["action"], RESTORE_ACTIONS, `data.files[${idx}].action`),
-      is_credential: asBoolean(
-        f["is_credential"],
-        `data.files[${idx}].is_credential`,
-      ),
-    };
-  });
+  const files = asArrayOf<RestoreFile>(
+    d["files"],
+    "data.files",
+    (item, itemLabel) => {
+      const f = parseRecord(item, ["path", "action", "is_credential"], itemLabel);
+      return {
+        path: asNonEmptyString(f["path"], `${itemLabel}.path`),
+        action: asEnum(f["action"], RESTORE_ACTIONS, `${itemLabel}.action`),
+        is_credential: asBoolean(
+          f["is_credential"],
+          `${itemLabel}.is_credential`,
+        ),
+      };
+    },
+  );
 
   return {
     ...env,
@@ -1021,9 +1010,8 @@ export function parseDoctorEnvelope(
   raw: unknown,
 ): BakSuccessEnvelope<"doctor", DoctorData> {
   const env = parseSuccessFor(raw, ["doctor"]);
-  const d = env.data;
-  assertExactKeys(
-    d,
+  const d = parseRecord(
+    env.data,
     [
       "healthy",
       "checks",
@@ -1035,67 +1023,41 @@ export function parseDoctorEnvelope(
     ],
     "data",
   );
-  if (!Array.isArray(d["checks"]) || d["checks"].length === 0) {
-    fail("data.checks must be a non-empty array");
-  }
-  const checks: DoctorCheck[] = d["checks"].map((item, idx) => {
-    const c = asRecord(item, `data.checks[${idx}]`);
-    assertExactKeys(c, ["id", "status", "message", "hint"], `data.checks[${idx}]`);
-    return {
-      id: asPatternString(
-        c["id"],
-        DOCTOR_CHECK_ID_RE,
-        `data.checks[${idx}].id`,
-      ),
-      status: asEnum(
-        c["status"],
-        DOCTOR_CHECK_STATUSES,
-        `data.checks[${idx}].status`,
-      ),
-      message: asNonEmptyString(c["message"], `data.checks[${idx}].message`),
-      hint: asNullableNonEmptyString(c["hint"], `data.checks[${idx}].hint`),
-    };
-  });
+  const checks = asArrayOf<DoctorCheck>(
+    d["checks"],
+    "data.checks",
+    (item, itemLabel) => {
+      const c = parseRecord(item, ["id", "status", "message", "hint"], itemLabel);
+      return {
+        id: asPatternString(c["id"], DOCTOR_CHECK_ID_RE, `${itemLabel}.id`),
+        status: asEnum(c["status"], DOCTOR_CHECK_STATUSES, `${itemLabel}.status`),
+        message: asNonEmptyString(c["message"], `${itemLabel}.message`),
+        hint: asNullableNonEmptyString(c["hint"], `${itemLabel}.hint`),
+      };
+    },
+    { nonEmpty: true },
+  );
 
-  const om = asRecord(d["omarchy_exclusions"], "data.omarchy_exclusions");
-  assertExactKeys(
-    om,
+  const om = parseRecord(
+    d["omarchy_exclusions"],
     ["detected", "skipped_symlink_count", "account_store_excluded", "rules"],
     "data.omarchy_exclusions",
   );
 
-  if (!Array.isArray(d["broken_symlinks"])) {
-    fail("data.broken_symlinks must be an array");
-  }
-  const brokenSymlinks: BrokenSymlink[] = d["broken_symlinks"].map((item, idx) => {
-    const b = asRecord(item, `data.broken_symlinks[${idx}]`);
-    assertExactKeys(
-      b,
-      ["path", "agent", "reason"],
-      `data.broken_symlinks[${idx}]`,
-    );
-    return {
-      path: asNonEmptyString(b["path"], `data.broken_symlinks[${idx}].path`),
-      agent: asNullableNonEmptyString(
-        b["agent"],
-        `data.broken_symlinks[${idx}].agent`,
-      ),
-      reason: asNonEmptyString(
-        b["reason"],
-        `data.broken_symlinks[${idx}].reason`,
-      ),
-    };
-  });
+  const brokenSymlinks = asArrayOf<BrokenSymlink>(
+    d["broken_symlinks"],
+    "data.broken_symlinks",
+    (item, itemLabel) => {
+      const b = parseRecord(item, ["path", "agent", "reason"], itemLabel);
+      return {
+        path: asNonEmptyString(b["path"], `${itemLabel}.path`),
+        agent: asNullableNonEmptyString(b["agent"], `${itemLabel}.agent`),
+        reason: asNonEmptyString(b["reason"], `${itemLabel}.reason`),
+      };
+    },
+  );
 
-  const includeCredentials = asBoolean(
-    d["include_credentials"],
-    "data.include_credentials",
-  );
-  const includeCredentialsEnabledAt = parseCredentialEnabledAt(
-    includeCredentials,
-    d["include_credentials_enabled_at"],
-    "data.include_credentials_enabled_at",
-  );
+  const creds = parseCredentialPair(d, "data");
 
   return {
     ...env,
@@ -1123,8 +1085,7 @@ export function parseDoctorEnvelope(
         ),
       },
       broken_symlinks: brokenSymlinks,
-      include_credentials: includeCredentials,
-      include_credentials_enabled_at: includeCredentialsEnabledAt,
+      ...creds,
     },
   };
 }

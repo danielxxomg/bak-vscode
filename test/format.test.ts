@@ -65,7 +65,9 @@ describe("format helpers", () => {
       },
     });
     assert.equal(credsOnBar.tone, "warning");
-    assert.match(credsOnBar.text, /\$\(warning\).*CREDS ON/);
+    assert.equal(credsOnBar.icon, "warning");
+    assert.match(credsOnBar.text, /^bak CREDS ON/);
+    assert.equal(credsOnBar.text.includes("$("), false);
     assert.match(credsOnBar.tooltip, /2026-12-25T04:00:00Z/);
 
     const missingBar = formatStatusBar(
@@ -221,7 +223,8 @@ describe("format helpers", () => {
       include_credentials: true,
       include_credentials_enabled_at: "2026-12-25T04:00:00Z",
     });
-    assert.equal(items[0]?.label, "$(warning) include_credentials");
+    assert.equal(items[0]?.icon, "warning");
+    assert.equal(items[0]?.label, "include_credentials");
 
     const enableModal = formatToggleCredentialsModal(false);
     assert.match(enableModal.detail, /Local scope:/);

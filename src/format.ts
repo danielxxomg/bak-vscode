@@ -14,7 +14,16 @@ import {
   type StatusData,
 } from "./types";
 
+export type SemanticIcon =
+  | "shield"
+  | "warning"
+  | "error"
+  | "history"
+  | "check"
+  | "skip";
+
 export interface StatusBarPresentation {
+  icon: SemanticIcon;
   text: string;
   tooltip: string;
   tone: "default" | "warning" | "error";
@@ -34,6 +43,7 @@ export interface SnapshotPickView {
 }
 
 export interface DoctorPickView {
+  icon: SemanticIcon;
   label: string;
   description: string;
   detail: string;
@@ -60,7 +70,8 @@ export function formatStatusBar(
   if (!status) {
     if (error?.code === "BINARY_NOT_FOUND") {
       return {
-        text: "$(warning) bak missing",
+        icon: "warning",
+        text: "bak missing",
         tooltip: [
           "bak CLI was not found.",
           "Install bak or set user-level bak.binaryPath.",
@@ -70,7 +81,8 @@ export function formatStatusBar(
       };
     }
     return {
-      text: "$(error) bak error",
+      icon: "error",
+      text: "bak error",
       tooltip: error
         ? `bak status failed: ${error.code} — ${error.message}`
         : "bak status unavailable. Click to retry.",
@@ -100,7 +112,8 @@ export function formatStatusBar(
     const suffix =
       drift > 0 ? ` (${drift} drifted)` : stale ? " (stale)" : "";
     return {
-      text: `$(warning) bak CREDS ON${suffix}`,
+      icon: "warning",
+      text: `bak CREDS ON${suffix}`,
       tooltip: lines.join("\n"),
       tone: "warning",
     };
@@ -111,7 +124,8 @@ export function formatStatusBar(
   if (status.state === "degraded" || stale) {
     const label = stale ? "stale" : "degraded";
     return {
-      text: `$(warning) bak ${label}`,
+      icon: "warning",
+      text: `bak ${label}`,
       tooltip: lines.join("\n"),
       tone: "warning",
     };
@@ -119,7 +133,8 @@ export function formatStatusBar(
 
   if (status.state === "uninitialized") {
     return {
-      text: "$(shield) bak init",
+      icon: "shield",
+      text: "bak init",
       tooltip: lines.join("\n"),
       tone: "default",
     };
@@ -127,14 +142,16 @@ export function formatStatusBar(
 
   if (drift > 0) {
     return {
-      text: `$(history) bak ${drift} drifted`,
+      icon: "history",
+      text: `bak ${drift} drifted`,
       tooltip: lines.join("\n"),
       tone: "default",
     };
   }
 
   return {
-    text: "$(shield) bak clean",
+    icon: "shield",
+    text: "bak clean",
     tooltip: lines.join("\n"),
     tone: "default",
   };
@@ -341,14 +358,23 @@ export function formatDoctorQuickPickItems(
   doctor: DoctorData,
 ): DoctorPickView[] {
   const items: DoctorPickView[] = doctor.checks.map((check) => ({
-    label: `${check.status === "pass" ? "$(check)" : check.status === "warn" ? "$(warning)" : check.status === "fail" ? "$(error)" : "$(circle-slash)"} ${check.id}`,
+    icon:
+      check.status === "pass"
+        ? "check"
+        : check.status === "warn"
+          ? "warning"
+          : check.status === "fail"
+            ? "error"
+            : "skip",
+    label: check.id,
     description: check.status.toUpperCase(),
     detail: check.hint ? `${check.message} — ${check.hint}` : check.message,
   }));
 
   if (doctor.include_credentials) {
     items.unshift({
-      label: "$(warning) include_credentials",
+      icon: "warning",
+      label: "include_credentials",
       description: "ENABLED",
       detail: `Credential capture enabled since ${doctor.include_credentials_enabled_at ?? "unknown"}.`,
     });

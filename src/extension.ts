@@ -2,8 +2,8 @@
  * VS Code / Open VSX extension entrypoint for `bak`.
  *
  * Security invariants:
- * - Zero business logic: every action shells out to `bak --json` via `execFile`
- *   with `shell: false`.
+ * - Zero business logic: delegates orchestration to `BakController`.
+ * - Every CLI call runs `bak --json` via `execFile` with `shell: false`.
  * - User-level `bak.binaryPath` only (`globalValue`); workspace settings are ignored.
  * - No `include_credentials` or passphrase settings exist in VS Code configuration.
  * - All diffs are masked in a read-only virtual document (`bak-diff:`).
@@ -11,24 +11,24 @@
 
 import * as vscode from "vscode";
 import { BakClient, resolveBinaryPath } from "./cli";
-import { LatestRequestGuard } from "./request-guard";
-import {
-  formatCliError,
-  formatDiffDocument,
-  formatDoctorQuickPickItems,
-  formatDoctorReport,
-  formatRestoreAppliedMessage,
-  formatRestoreConfirmModal,
-  formatSnapSummary,
-  formatSnapshotPickItem,
-  formatStatusBar,
-  formatStatusSummary,
-  formatToggleCredentialsModal,
-} from "./format";
-import { BakCliError } from "./types";
+import { BakController } from "./controller";
+import type { SemanticIcon, StatusBarPresentation } from "./format";
 
 const DIFF_SCHEME = "bak-diff";
 const DIFF_URI = vscode.Uri.parse(`${DIFF_SCHEME}:latest.diff`);
+
+const CODICON_MAP: Record<SemanticIcon, string> = {
+  shield: "$(shield)",
+  warning: "$(warning)",
+  error: "$(error)",
+  history: "$(history)",
+  check: "$(check)",
+  skip: "$(circle-slash)",
+};
+
+function renderCodicon(icon: SemanticIcon): string {
+  return CODICON_MAP[icon];
+}
 
 class BakDiffProvider implements vscode.TextDocumentContentProvider {
   private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
@@ -41,6 +41,10 @@ class BakDiffProvider implements vscode.TextDocumentContentProvider {
     this.emitter.fire(uri);
   }
 
+  clear(uri: vscode.Uri): void {
+    this.contents.delete(uri.toString());
+  }
+
   provideTextDocumentContent(uri: vscode.Uri): string {
     return this.contents.get(uri.toString()) ?? "No diff loaded.\n";
   }
@@ -51,31 +55,11 @@ class BakDiffProvider implements vscode.TextDocumentContentProvider {
   }
 }
 
-function toBakError(error: unknown): BakCliError {
-  if (error instanceof BakCliError) {
-    return error;
-  }
-  return new BakCliError({
-    code: "EXEC_FAILED",
-    message: "unexpected extension error while invoking bak",
-    retryable: false,
-    hint: "open the bak Output channel for details",
-    exitCode: null,
-  });
-}
-
-function createClient(): BakClient {
-  const config = vscode.workspace.getConfiguration("bak");
-  return new BakClient({
-    binaryPath: resolveBinaryPath(config),
-  });
-}
-
 function applyStatusBar(
   item: vscode.StatusBarItem,
-  view: ReturnType<typeof formatStatusBar>,
+  view: StatusBarPresentation,
 ): void {
-  item.text = view.text;
+  item.text = `${renderCodicon(view.icon)} ${view.text}`;
   item.tooltip = view.tooltip;
   if (view.tone === "warning") {
     item.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
@@ -108,237 +92,77 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffProvider),
   );
 
-  const logError = (action: string, err: BakCliError): void => {
-    output.appendLine(`[error] ${action}: ${formatCliError(err)}`);
-  };
-
-  const statusRefreshGuard = new LatestRequestGuard();
-
-  const refreshStatus = async (interactive: boolean): Promise<void> => {
-    const requestId = statusRefreshGuard.next();
-    try {
-      const response = await createClient().status();
-      if (!statusRefreshGuard.isLatest(requestId)) {
-        return;
-      }
-      applyStatusBar(statusBar, formatStatusBar(response.data));
-      if (interactive) {
-        const summary = formatStatusSummary(response.data);
-        output.appendLine(`[status] ${new Date().toISOString()}`);
-        output.appendLine(summary.report);
-        for (const warning of response.warnings) {
-          output.appendLine(`[warning] ${warning}`);
-        }
-        output.show(true);
-        if (response.data.security.include_credentials) {
-          void vscode.window.showWarningMessage(summary.notification);
-        } else {
-          void vscode.window.showInformationMessage(summary.notification);
-        }
-      }
-    } catch (unknownErr) {
-      if (!statusRefreshGuard.isLatest(requestId)) {
-        return;
-      }
-      const err = toBakError(unknownErr);
-      applyStatusBar(statusBar, formatStatusBar(null, err));
-      logError("status", err);
-      if (interactive) {
-        void vscode.window.showErrorMessage(formatCliError(err));
-      }
-    }
-  };
-
-  const runRestoreFlow = async (kind: "restore" | "undo", snapshotId?: string): Promise<void> => {
-    const client = createClient();
-    const preview =
-      kind === "undo"
-        ? await client.undoPreview()
-        : await client.restorePreview(snapshotId ?? "");
-
-    if (!preview.data.confirm_token) {
-      throw new BakCliError({
-        code: "INVALID_OUTPUT",
-        message: `${kind} preview did not include a confirm_token`,
-        retryable: false,
-        hint: "re-run the command after updating bak",
-        exitCode: null,
+  const controller = new BakController({
+    createClient: () => {
+      const config = vscode.workspace.getConfiguration("bak");
+      return new BakClient({
+        binaryPath: resolveBinaryPath(config),
       });
-    }
-
-    const modal = formatRestoreConfirmModal(preview.data, kind);
-    const choice = await vscode.window.showWarningMessage(
-      modal.message,
-      { modal: true, detail: modal.detail },
-      modal.confirmLabel,
-    );
-    if (choice !== modal.confirmLabel) {
-      output.appendLine(`[${kind}] cancelled by user`);
-      return;
-    }
-
-    const applied =
-      kind === "undo"
-        ? await client.undoApply(preview.data.confirm_token)
-        : await client.restoreApply(
-            preview.data.target_snapshot_id,
-            preview.data.confirm_token,
-          );
-    const message = formatRestoreAppliedMessage(applied.data, kind);
-    output.appendLine(`[${kind}] ${message}`);
-    void vscode.window.showInformationMessage(message);
-    await refreshStatus(false);
-  };
+    },
+    setStatusBar: (view) => applyStatusBar(statusBar, view),
+    appendOutput: (line) => output.appendLine(line),
+    showOutput: (preserveFocus = true) => output.show(preserveFocus),
+    showInfo: (message) => {
+      void vscode.window.showInformationMessage(message);
+    },
+    showWarning: (message) => {
+      void vscode.window.showWarningMessage(message);
+    },
+    showError: (message) => {
+      void vscode.window.showErrorMessage(message);
+    },
+    confirmModal: async (modal) => {
+      const choice = await vscode.window.showWarningMessage(
+        modal.message,
+        { modal: true, detail: modal.detail },
+        modal.confirmLabel,
+      );
+      return choice === modal.confirmLabel;
+    },
+    pickSnapshot: async (items, options) => {
+      return vscode.window.showQuickPick([...items], {
+        title: options.title,
+        placeHolder: options.placeHolder,
+        matchOnDescription: true,
+        matchOnDetail: true,
+      });
+    },
+    pickDoctorItem: async (items, options) => {
+      const quickItems = items.map((item) => ({
+        ...item,
+        label: `${renderCodicon(item.icon)} ${item.label}`,
+      }));
+      return vscode.window.showQuickPick(quickItems, {
+        title: options.title,
+        placeHolder: options.placeHolder,
+      });
+    },
+    showDiffDocument: async (content) => {
+      diffProvider.setContent(DIFF_URI, content);
+      const doc = await vscode.workspace.openTextDocument(DIFF_URI);
+      await vscode.window.showTextDocument(doc, { preview: true });
+    },
+    clearDiffDocument: () => diffProvider.clear(DIFF_URI),
+  });
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("bak.binaryPath")) {
-        void refreshStatus(false);
+        void controller.refreshStatus(false);
       }
     }),
-
-    vscode.commands.registerCommand("bak.status", async () => {
-      await refreshStatus(true);
-    }),
-
-    vscode.commands.registerCommand("bak.snap", async () => {
-      try {
-        const response = await createClient().snap();
-        const message = formatSnapSummary(response.data);
-        output.appendLine(`[snap] ${message}`);
-        void vscode.window.showInformationMessage(message);
-        await refreshStatus(false);
-      } catch (unknownErr) {
-        const err = toBakError(unknownErr);
-        logError("snap", err);
-        void vscode.window.showErrorMessage(formatCliError(err));
-      }
-    }),
-
-    vscode.commands.registerCommand("bak.diff", async () => {
-      try {
-        const response = await createClient().diff();
-        const content = formatDiffDocument(response.data, response.warnings);
-        diffProvider.setContent(DIFF_URI, content);
-        const doc = await vscode.workspace.openTextDocument(DIFF_URI);
-        await vscode.window.showTextDocument(doc, { preview: true });
-      } catch (unknownErr) {
-        const err = toBakError(unknownErr);
-        logError("diff", err);
-        void vscode.window.showErrorMessage(formatCliError(err));
-      }
-    }),
-
-    vscode.commands.registerCommand("bak.restore", async () => {
-      try {
-        const list = await createClient().list(25);
-        if (list.data.snapshots.length === 0) {
-          void vscode.window.showInformationMessage("bak: no snapshots found.");
-          return;
-        }
-        const items = list.data.snapshots.map((snap) => {
-          const view = formatSnapshotPickItem(snap);
-          return {
-            label: view.label,
-            description: view.description,
-            detail: view.detail,
-            snapshotId: view.snapshotId,
-          };
-        });
-        const picked = await vscode.window.showQuickPick(items, {
-          title: "bak: Select Snapshot to Restore (Dry-Run Preview First)",
-          placeHolder: "Choose a snapshot",
-          matchOnDescription: true,
-          matchOnDetail: true,
-        });
-        if (!picked) {
-          return;
-        }
-        await runRestoreFlow("restore", picked.snapshotId);
-      } catch (unknownErr) {
-        const err = toBakError(unknownErr);
-        logError("restore", err);
-        void vscode.window.showErrorMessage(formatCliError(err));
-      }
-    }),
-
-    vscode.commands.registerCommand("bak.undo", async () => {
-      try {
-        await runRestoreFlow("undo");
-      } catch (unknownErr) {
-        const err = toBakError(unknownErr);
-        logError("undo", err);
-        void vscode.window.showErrorMessage(formatCliError(err));
-      }
-    }),
-
-    vscode.commands.registerCommand("bak.doctor", async () => {
-      try {
-        const response = await createClient().doctor();
-        output.appendLine(`[doctor] ${new Date().toISOString()}`);
-        output.appendLine(formatDoctorReport(response.data, response.warnings));
-        output.show(true);
-
-        const picked = await vscode.window.showQuickPick(
-          formatDoctorQuickPickItems(response.data),
-          {
-            title: response.data.healthy
-              ? "bak doctor — Healthy"
-              : "bak doctor — Issues Detected",
-            placeHolder: "Review checks (full report written to bak Output channel)",
-          },
-        );
-        if (picked) {
-          output.show(true);
-        }
-      } catch (unknownErr) {
-        const err = toBakError(unknownErr);
-        logError("doctor", err);
-        void vscode.window.showErrorMessage(formatCliError(err));
-      }
-    }),
-
-    vscode.commands.registerCommand("bak.toggleCredentials", async () => {
-      try {
-        const client = createClient();
-        const status = await client.status();
-        const currentlyEnabled = status.data.security.include_credentials;
-        const targetEnabled = !currentlyEnabled;
-        const modal = formatToggleCredentialsModal(currentlyEnabled);
-
-        const choice = await vscode.window.showWarningMessage(
-          modal.message,
-          { modal: true, detail: modal.detail },
-          modal.confirmLabel,
-        );
-        if (choice !== modal.confirmLabel) {
-          output.appendLine("[toggleCredentials] cancelled by user");
-          return;
-        }
-
-        await client.setIncludeCredentials(targetEnabled);
-        output.appendLine(
-          `[toggleCredentials] include_credentials set to ${targetEnabled}`,
-        );
-        if (targetEnabled) {
-          void vscode.window.showWarningMessage(
-            "bak: credential capture is now ENABLED (local CAS + encrypted-only export).",
-          );
-        } else {
-          void vscode.window.showInformationMessage(
-            "bak: credential capture is now disabled (default safe mode).",
-          );
-        }
-        await refreshStatus(false);
-      } catch (unknownErr) {
-        const err = toBakError(unknownErr);
-        logError("toggleCredentials", err);
-        void vscode.window.showErrorMessage(formatCliError(err));
-      }
-    }),
+    vscode.commands.registerCommand("bak.status", () => controller.refreshStatus(true)),
+    vscode.commands.registerCommand("bak.snap", () => controller.runSnapFlow()),
+    vscode.commands.registerCommand("bak.diff", () => controller.runDiffFlow()),
+    vscode.commands.registerCommand("bak.restore", () => controller.runRestoreFlow()),
+    vscode.commands.registerCommand("bak.undo", () => controller.runUndoFlow()),
+    vscode.commands.registerCommand("bak.doctor", () => controller.runDoctorFlow()),
+    vscode.commands.registerCommand("bak.toggleCredentials", () =>
+      controller.runToggleCredentialsFlow(),
+    ),
   );
 
-  void refreshStatus(false);
+  void controller.refreshStatus(false);
 }
 
 export function deactivate(): void {
