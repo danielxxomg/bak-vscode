@@ -2,7 +2,7 @@
   "name": "bak-vscode",
   "displayName": "bak — AI Agent Config Flight Recorder",
   "description": "Local-first snapshot, masked diff, and two-phase atomic undo for AI coding agent configs via the bak CLI.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "danielxxomg",
   "license": "MIT",
   "icon": "images/icon.png",

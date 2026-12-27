@@ -6,7 +6,8 @@ Security updates target the latest published release of `bak-vscode`. The extens
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x` | Yes |
+| `0.2.x` | Yes |
+| `0.1.x` | No (superseded) |
 
 ## Reporting a Vulnerability
 
